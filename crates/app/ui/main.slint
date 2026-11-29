@@ -571,12 +571,16 @@ component Properties inherits Rectangle {
 global Cols {
     out property <length> head-h: 28px;
     out property <length> row-h: 24px;
+    // Set by `Main`: how much wider than the reference font this PC's is (capped by the window), and whether there is
+    // room for long account names ("systemd-timesync").
+    in-out property <float> k: 1;
+    in-out property <bool> wide: true;
     // Wide enough for a 7-digit PID (pid_max can be 4194304).
-    out property <length> pid: 80px;
-    out property <length> user: 96px;
-    out property <length> cpu: 88px;
-    out property <length> memory: 100px;
-    out property <length> warning: 130px;
+    out property <length> pid: 80px * self.k;
+    out property <length> user: (self.wide ? 136px : 96px) * self.k;
+    out property <length> cpu: 88px * self.k;
+    out property <length> memory: 100px * self.k;
+    out property <length> warning: 130px * self.k;
     // The ListView draws its 14 px scroll bar over the right edge of the rows: keep the text clear of it.
     out property <length> bar: 14px;
 }
@@ -1088,14 +1092,15 @@ component ProcessesPage inherits Rectangle {
 
 // Column widths of the Services table, wide enough for the longest pt_BR words; Name gets the rest (about 86 px at
 // the 640 px minimum window width). Its minimum (80 px) plus these 524 px, the scroll bar and the page padding must
-// stay under 640 px, or the page is wider than the window and clips its right edge.
+// stay under 640 px, or the page is wider than the window and clips its right edge; `Main` caps `k` for that.
 global SvcCols {
-    out property <length> pid: 68px;
-    out property <length> user: 88px;
-    out property <length> cpu: 72px;
-    out property <length> memory: 92px;
-    out property <length> status: 104px;
-    out property <length> startup: 100px;
+    in-out property <float> k: 1;
+    out property <length> pid: 68px * self.k;
+    out property <length> user: (Cols.wide ? 136px : 88px) * self.k;
+    out property <length> cpu: 72px * self.k;
+    out property <length> memory: 92px * self.k;
+    out property <length> status: 104px * self.k;
+    out property <length> startup: 100px * self.k;
 }
 
 component ServiceRowItem inherits Rectangle {
@@ -1493,19 +1498,15 @@ component GraphsPage inherits Rectangle {
     }
 }
 
-// Fixed widths; Device and Mounted on share the rest. They fit the 640 px minimum window.
-global FsCols {
-    out property <length> kind: 64px;
-    out property <length> total: 84px;
-    // The Used column is its meter plus this much text.
-    out property <length> used-text: 132px;
-    out property <length> free: 124px;
-}
-
 component FsRowItem inherits Rectangle {
     in property <FsRow> info;
     in property <bool> odd;
     in property <length> meter;
+    in property <length> kind-w;
+    in property <length> total-w;
+    // The Used column is its meter plus this.
+    in property <length> used-w;
+    in property <length> free-w;
     property <brush> fg: Palette.foreground;
     height: Cols.row-h;
     background: root.odd ? Palette.foreground.with-alpha(0.03) : transparent;
@@ -1517,11 +1518,11 @@ component FsRowItem inherits Rectangle {
         padding-right: Cols.bar;
         Cell { horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; text: root.info.device; fg: root.fg; }
         Cell { horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; text: root.info.target; fg: root.fg; }
-        Cell { width: FsCols.kind; text: root.info.kind; fg: root.fg; }
-        Cell { width: FsCols.total; text: root.info.total; fg: root.fg; align: right; }
+        Cell { width: root.kind-w; text: root.info.kind; fg: root.fg; }
+        Cell { width: root.total-w; text: root.info.total; fg: root.fg; align: right; }
         // The meter makes a nearly full disk stand out before any number is read.
         HorizontalLayout {
-            width: root.meter + FsCols.used-text;
+            width: root.meter + root.used-w;
             padding-left: 8px;
             Rectangle {
                 width: root.meter;
@@ -1539,7 +1540,7 @@ component FsRowItem inherits Rectangle {
             }
             Cell { horizontal-stretch: 1; text: root.info.used; fg: root.fg; }
         }
-        Cell { width: FsCols.free; text: root.info.free; fg: root.fg; align: right; }
+        Cell { width: root.free-w; text: root.info.free; fg: root.fg; align: right; }
     }
 }
 
@@ -1549,6 +1550,16 @@ component FileSystemsPage inherits Rectangle {
     in property <bool> ready;
     // A narrow window keeps a short meter, or the device and mount names would be cut to nothing.
     property <length> meter: root.width < 760px ? 32px : 96px;
+    // The number columns are as wide as their longest expected value in this PC's font (plus the cell's padding), so
+    // a wider font does not cut them. Device and Mounted on share the rest.
+    // shortcut: a large font in a 640 px window leaves the names a few letters; hide Type or the meter there if reported.
+    kind-probe := Text { visible: false; text: "fuseblk"; }
+    total-probe := Text { visible: false; text: "8888.88 MB"; }
+    share-probe := Text { visible: false; text: "8888.88 MB (100%)"; }
+    property <length> kind-w: kind-probe.preferred-width + 16px;
+    property <length> total-w: total-probe.preferred-width + 16px;
+    property <length> used-w: share-probe.preferred-width + 24px;
+    property <length> free-w: share-probe.preferred-width + 16px;
 
     VerticalLayout {
         padding: 8px;
@@ -1569,10 +1580,10 @@ component FileSystemsPage inherits Rectangle {
                         // Not sortable: the order is the system's mount order, `/` first.
                         HeaderCell { horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; title: @tr("Device"); }
                         HeaderCell { horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; title: @tr("Mounted on"); }
-                        HeaderCell { width: FsCols.kind; title: @tr("Type"); }
-                        HeaderCell { width: FsCols.total; title: @tr("Total"); align: right; }
-                        HeaderCell { width: root.meter + FsCols.used-text; title: @tr("Used"); }
-                        HeaderCell { width: FsCols.free; title: @tr("Free"); align: right; }
+                        HeaderCell { width: root.kind-w; title: @tr("Type"); }
+                        HeaderCell { width: root.total-w; title: @tr("Total"); align: right; }
+                        HeaderCell { width: root.meter + root.used-w; title: @tr("Used"); }
+                        HeaderCell { width: root.free-w; title: @tr("Free"); align: right; }
                     }
                     Rectangle {
                         y: parent.height - 1px;
@@ -1585,6 +1596,10 @@ component FileSystemsPage inherits Rectangle {
                         info: data;
                         odd: mod(i, 2) == 1;
                         meter: root.meter;
+                        kind-w: root.kind-w;
+                        total-w: root.total-w;
+                        used-w: root.used-w;
+                        free-w: root.free-w;
                     }
                 }
             }
@@ -1744,6 +1759,23 @@ export component Main inherits Window {
     title: "FastProcMan";
     min-width: 640px;
     min-height: 400px;
+
+    // Table columns follow the font: the widths were chosen where "0123456789" is 69 px (Noto Sans). The caps keep
+    // all columns plus a minimum Name column inside the window.
+    ref-probe := Text { visible: false; text: "0123456789"; }
+    property <float> font-k: ref-probe.preferred-width / 69px;
+    property <bool> wide: root.width >= 760px;
+    property <float> proc-k: max(1, min(root.font-k, (root.width - 130px) / (root.wide ? 534px : 494px)));
+    property <float> svc-k: max(1, min(root.font-k, (root.width - 110px) / (root.wide ? 572px : 524px)));
+    function size-columns() {
+        Cols.wide = root.wide;
+        Cols.k = root.proc-k;
+        SvcCols.k = root.svc-k;
+    }
+    init => { root.size-columns(); }
+    changed wide => { root.size-columns(); }
+    changed proc-k => { root.size-columns(); }
+    changed svc-k => { root.size-columns(); }
 
     // Switching tabs hides the page that held the focus (the filter box or the table), and Slint then drops the focus
     // altogether: no key reached anything until the next click. The window scope is always visible, so it takes it.

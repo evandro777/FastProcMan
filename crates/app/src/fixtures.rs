@@ -178,7 +178,8 @@ const SERVICES: [(&str, Status, &str, u32, &str, f32, u64); 8] = [
     ("cups.service", Status::Stopped, "disabled", 0, "", 0.0, 0),
     ("a-very-long-service-name-that-should-be-cut-off-instead-of-stretching-the-table-sideways.service", Status::Running, "static", 4021, "seven", 3.4, 90_000),
     ("ssh.service", Status::Stopped, "disabled", 0, "", 0.0, 0),
-    ("systemd-logind.service", Status::Running, "static", 640, "root", 0.1, 3_900),
+    // The longest common account name, with a 6-digit PID: both columns must show it whole.
+    ("systemd-timesyncd.service", Status::Running, "static", 663715, "systemd-timesync", 0.1, 3_900),
 ];
 
 fn services(n: usize) -> Vec<Service> {
