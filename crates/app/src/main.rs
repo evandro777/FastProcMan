@@ -5,7 +5,7 @@ use fastprocman_core::{
     sys::{self, KillError, Proc, Reason, Sample, Sampler, Signal, SysStats},
     tree::{self, Node},
 };
-use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel, winit_030::WinitWindowAccessor};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
     cmp::Ordering,
@@ -1526,20 +1526,21 @@ fn main() {
         }
     }
     let s = settings.borrow();
-    ui.window()
-        .set_size(slint::LogicalSize::new(s.width as f32, s.height as f32));
+    instance::place(ui.window(), (s.width, s.height), s.x.zip(s.y), s.maximized);
     drop(s);
     // Remember the size for the next start. Not with fixtures (snapshots must not change the owner's settings), and
-    // not while maximized or fullscreen, where the size is the screen's, not the user's choice.
+    // not while fullscreen, where the size is the screen's, not the user's choice.
     if fixtures::mode().is_none() {
         let (weak, settings) = (ui.as_weak(), settings.clone());
         ui.window().on_close_requested(move || {
             if let Some(ui) = weak.upgrade() {
                 let w = ui.window();
-                if !w.is_maximized() && !w.is_fullscreen() {
-                    let size = w.size().to_logical(w.scale_factor());
+                if !w.is_fullscreen() {
                     let mut s = settings.borrow_mut();
-                    (s.width, s.height) = (size.width.round() as u32, size.height.round() as u32);
+                    s.maximized = w.is_maximized();
+                    if let Some((w, h, x, y)) = instance::normal_geometry(w) {
+                        (s.width, s.height, s.x, s.y) = (w, h, Some(x), Some(y));
+                    }
                     s.save();
                 }
             }
@@ -1550,14 +1551,7 @@ fn main() {
     fixtures::open_page(&ui);
     // Ask the window manager to activate the window, so typing works without a click first.
     ui.show().unwrap();
-    // winit's X11 `focus_window` does nothing until the window is visible, which it is not right after `show()`;
-    // so ask once the event loop has mapped it (otherwise the keys keep going to the launching terminal).
-    let weak = ui.as_weak();
-    slint::Timer::single_shot(Duration::from_millis(200), move || {
-        weak.upgrade()
-            .iter()
-            .for_each(|ui| _ = ui.window().with_winit_window(|w| w.focus_window()));
-    });
+    instance::activate_when_mapped(&ui);
     slint::run_event_loop().unwrap();
 }
 

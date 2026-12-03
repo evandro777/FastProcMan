@@ -209,7 +209,7 @@ component About inherits Rectangle {
         background: Palette.background;
         border-radius: Family.radius;
         border-width: 1px;
-        border-color: Palette.border;
+        border-color: Family.hairline;
         TouchArea { }
         box := VerticalLayout {
             padding: 16px;
@@ -281,7 +281,7 @@ component Settings inherits Rectangle {
         background: Palette.background;
         border-radius: Family.radius;
         border-width: 1px;
-        border-color: Palette.border;
+        border-color: Family.hairline;
         TouchArea { }
         FocusScope {
             width: parent.width;
@@ -426,7 +426,7 @@ component Confirm inherits Rectangle {
         background: Palette.background;
         border-radius: 10px;
         border-width: 1px;
-        border-color: Palette.border;
+        border-color: Family.hairline;
         TouchArea { }
         box := VerticalBox {
             alignment: start;
@@ -516,7 +516,7 @@ component Properties inherits Rectangle {
         background: Palette.background;
         border-radius: 10px;
         border-width: 1px;
-        border-color: Palette.border;
+        border-color: Family.hairline;
         TouchArea { }
         VerticalBox {
             Text { text: @tr("Properties"); font-size: Family.page-title; font-weight: Family.page-weight; }
@@ -608,7 +608,7 @@ component HeaderCell inherits Rectangle {
     in property <bool> ascending;
     in property <TextHorizontalAlignment> align: left;
     callback clicked();
-    background: touch.has-hover ? Palette.border : transparent;
+    background: touch.has-hover ? Family.hairline : transparent;
     HorizontalLayout {
         padding-left: 8px;
         padding-right: 8px;
@@ -974,7 +974,7 @@ component ProcessesPage inherits Rectangle {
                 Rectangle {
                     height: Cols.head-h;
                     background: Palette.alternate-background;
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Family.hairline; }
                     HorizontalLayout {
                         padding-right: Cols.bar;
                         HeaderCell {
@@ -1027,7 +1027,7 @@ component ProcessesPage inherits Rectangle {
                     Rectangle {
                         y: parent.height - 1px;
                         height: 1px;
-                        background: Palette.border;
+                        background: Family.hairline;
                     }
                 }
                 list := ListView {
@@ -1227,7 +1227,7 @@ component ServicesPage inherits Rectangle {
                 Rectangle {
                     height: Cols.head-h;
                     background: Palette.alternate-background;
-                    Rectangle { y: parent.height - 1px; height: 1px; background: Palette.border; }
+                    Rectangle { y: parent.height - 1px; height: 1px; background: Family.hairline; }
                     HorizontalLayout {
                         padding-right: Cols.bar;
                         HeaderCell {
@@ -1287,7 +1287,7 @@ component ServicesPage inherits Rectangle {
                     Rectangle {
                         y: parent.height - 1px;
                         height: 1px;
-                        background: Palette.border;
+                        background: Family.hairline;
                     }
                 }
                 ListView {
@@ -1348,7 +1348,7 @@ component GraphCard inherits Rectangle {
     background: Palette.control-background;
     border-radius: 6px;
     border-width: 1px;
-    border-color: Palette.border;
+    border-color: Family.hairline;
 
     VerticalLayout {
         padding: 10px;
@@ -1588,7 +1588,7 @@ component FileSystemsPage inherits Rectangle {
                     Rectangle {
                         y: parent.height - 1px;
                         height: 1px;
-                        background: Palette.border;
+                        background: Family.hairline;
                     }
                 }
                 ListView {

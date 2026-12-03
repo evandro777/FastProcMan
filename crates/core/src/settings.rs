@@ -65,6 +65,10 @@ pub struct Settings {
     pub language: String,
     pub width: u32,
     pub height: u32,
+    /// Top-left of the normal (not maximized) window; `None` lets the window manager choose.
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
     /// Refresh interval in seconds: 1, 2 or 5 (anything else falls back to 1).
     pub interval_secs: u32,
     /// Per-process CPU % as a share of the whole machine (100 = all cores) instead of one core (top style).
@@ -85,6 +89,9 @@ impl Default for Settings {
             language: String::new(),
             width: 860,
             height: 620,
+            x: None,
+            y: None,
+            maximized: false,
             interval_secs: 1,
             cpu_whole_machine: false,
             tree: false,

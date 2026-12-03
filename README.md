@@ -26,7 +26,7 @@ Page: <https://evandro777.github.io/FastProcMan/>
 - **Graphs:** the last minute of CPU (and each core, with its current load), memory and swap (with a small pie of how full each is), network, GPU (NVIDIA, AMD or Intel) and each disk.
 - **Services:** the systemd services with status and startup state; start, stop and restart them (stop and restart ask first).
 - **File systems:** every mounted disk, stick and network share with its device, mount point, type, size, used and free space.
-- English and Brazilian Portuguese, a CPU % scope setting, and a remembered window size.
+- English and Brazilian Portuguese, a CPU % scope setting, and a remembered window size, position and maximized state.
 
 Every feature in detail, with the shortcuts: [`docs/FEATURES.md`](docs/FEATURES.md).
 
