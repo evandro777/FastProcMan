@@ -969,7 +969,7 @@ dependencies = [
 
 [[package]]
 name = "fastprocman"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "fastprocman-core",
  "slint",
@@ -978,7 +978,7 @@ dependencies = [
 
 [[package]]
 name = "fastprocman-core"
-version = "1.0.1"
+version = "1.0.2"
 dependencies = [
  "serde",
  "toml",

@@ -15,6 +15,15 @@
     <launchable type="desktop-id">io.github.evandro777.FastProcMan.desktop</launchable>
     <content_rating type="oars-1.1"/>
     <releases>
+        <release version="1.0.2" date="2026-12-03">
+            <description>
+                <ul>
+                    <li>FastProcMan now remembers the window's size, position, and maximized state between launches. Window positioning is ignored on Wayland.</li>
+                    <li>Refined the interface with updated tabs, buttons, tooltips, and dialog colors.</li>
+                    <li>Opening the window will make it active</li>
+                </ul>
+            </description>
+        </release>
         <release version="1.0.1" date="2026-11-25">
             <description>
                 <ul>
