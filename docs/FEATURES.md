@@ -4,7 +4,7 @@ The full behaviour reference. The README has the short version; keep both in ste
 
 ## Processes tab
 
-Name, PID, user, CPU % and memory of every process, read straight from `/proc` (Memory is the process's own private memory, the same number as "Memory" in GNOME System Monitor: resident minus shared, so shared libraries are not counted again in every program, nor in the tree's totals), with the program's icon when one is found (the window opens first and the icons fill in a moment later). Click a column to sort (Memory, descending, by default).
+Name, PID, user, CPU % and memory of every process, read straight from `/proc` (Memory is the process's own private memory, the same number as "Memory" in GNOME System Monitor: resident minus shared, so shared libraries are not counted again in every program, nor in the tree's totals), with the program's icon when one is found (the window opens first and the icons fill in a moment later). Click a column to sort (Memory, descending, by default). Linux cuts process names to 15 characters; scripts are shown under their full name, except other users', which stay cut.
 
 The **Tree** switch (bottom bar, saved in `settings.toml`) shows each process under its parent, grouped by application like Mission Center (Settings → "Group the tree by application", on by default; off gives one plain tree):
 

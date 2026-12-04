@@ -71,12 +71,16 @@ struct Index {
     /// unrelated processes into one group: hidden launchers (`NoDisplay`) are left out, and a key claimed by two
     /// launchers with different names (a shared `Exec` such as java or electron) is `None`.
     apps: HashMap<String, Option<String>>,
+    /// Like `apps`, from launchers meant for another desktop: used only for keys `apps` has nothing on.
+    apps_elsewhere: HashMap<String, Option<String>>,
     /// Folder of a launcher's real program -> the launcher's `Name=` and `Icon=`, same `None` rule as `apps`. Only the
     /// fallback of `app` and `find`, for processes not named like the launcher (Chrome: `google-chrome` execs
     /// `chrome`; Cisco's helpers sit next to `vpnui`).
     dirs: HashMap<PathBuf, Option<(String, String)>>,
     /// `PATH` folders, which hold many unrelated programs and so never name an app.
     path: Vec<PathBuf>,
+    /// `XDG_CURRENT_DESKTOP`, for the launchers' `OnlyShowIn=` / `NotShowIn=`.
+    current_desktop: String,
 }
 
 impl Index {
@@ -122,6 +126,7 @@ impl Index {
     fn build(desktop: &[PathBuf], themes: &[PathBuf], pixmaps: &Path, path: Vec<PathBuf>) -> Self {
         let mut index = Self {
             path,
+            current_desktop: std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default(),
             ..Self::default()
         };
         // A launcher file name seen in an earlier folder shadows the same name in a later one (XDG: the user's copy
@@ -154,12 +159,14 @@ impl Index {
     }
 
     fn add_launcher(&mut self, file: &Path, text: &str) {
-        let entry = parse_launcher(text);
+        let entry = parse_launcher(text, &self.current_desktop);
         let name = entry.name.clone().filter(|n| !n.is_empty() && !entry.hidden);
         let Some(icon) = entry.icon.filter(|i| !i.is_empty()) else {
             return;
         };
-        if let (Some(n), Some(dir)) = (&name, entry.bare.as_deref().and_then(|b| self.program_dir(b))) {
+        // shortcut: another desktop's launcher never names a folder; add a second map if an app needs it.
+        let bare = entry.bare.as_deref().filter(|_| !entry.elsewhere);
+        if let (Some(n), Some(dir)) = (&name, bare.and_then(|b| self.program_dir(b))) {
             let slot = self.dirs.entry(dir).or_insert_with(|| Some((n.clone(), icon.clone())));
             if slot.as_ref().is_some_and(|(old, _)| old != n) {
                 *slot = None;
@@ -179,7 +186,12 @@ impl Index {
         strong.push(stem);
         for k in strong.into_iter().filter(|k| !k.is_empty()) {
             if let Some(n) = &name {
-                let slot = self.apps.entry(k.clone()).or_insert_with(|| Some(n.clone()));
+                let apps = if entry.elsewhere {
+                    &mut self.apps_elsewhere
+                } else {
+                    &mut self.apps
+                };
+                let slot = apps.entry(k.clone()).or_insert_with(|| Some(n.clone()));
                 if slot.as_ref().is_some_and(|old| old != n) {
                     *slot = None;
                 }
@@ -296,7 +308,7 @@ impl Index {
     fn app(&self, r: &Request) -> Option<String> {
         Self::names(r)
             .iter()
-            .find_map(|n| self.apps.get(n)?.clone())
+            .find_map(|n| self.apps.get(n).or_else(|| self.apps_elsewhere.get(n))?.clone())
             // Only when no name matched, and only the exe's own folder: `chrome` is run by `google-chrome`.
             .or_else(|| self.in_folder(r).map(|(name, _)| name))
     }
@@ -369,13 +381,19 @@ struct Launcher {
     name: Option<String>,
     /// `NoDisplay=true` or `Hidden=true`: not an application the user runs.
     hidden: bool,
+    /// `OnlyShowIn=` / `NotShowIn=` leave out the current desktop.
+    elsewhere: bool,
     /// The program as written, only when `Exec=` has no arguments but field codes (`%U`): a launcher with more
     /// (`--app-id=`, `--incognito`, `--writer`) is a variant of the app, so it must not speak for the folder.
     bare: Option<String>,
 }
 
 /// Only the `[Desktop Entry]` group: its `[Desktop Action ...]` groups have their own `Icon=` and `Exec=`.
-fn parse_launcher(text: &str) -> Launcher {
+fn parse_launcher(text: &str, desktop: &str) -> Launcher {
+    let listed = |list: &str| {
+        list.split(';')
+            .any(|d| !d.is_empty() && desktop.split(':').any(|c| c == d.trim()))
+    };
     let mut out = Launcher::default();
     let mut inside = false;
     for line in text.lines() {
@@ -392,6 +410,8 @@ fn parse_launcher(text: &str) -> Launcher {
                 "StartupWMClass" => out.wm_class = Some(v.trim().to_lowercase()),
                 "Name" => out.name = Some(v.trim().to_string()),
                 "NoDisplay" | "Hidden" => out.hidden |= v.trim() == "true",
+                "OnlyShowIn" => out.elsewhere |= !listed(v),
+                "NotShowIn" => out.elsewhere |= listed(v),
                 _ => {}
             }
         }
@@ -462,16 +482,40 @@ mod tests {
         let text = "[Desktop Entry]\nName=Foo\nName[pt_BR]=Fu\nExec=env GDK=1 /opt/Foo/Foo-Bin %U\nIcon=foo\n\
                     StartupWMClass=FooApp\n[Desktop Action new]\nName=New\nExec=other\nIcon=other\nNoDisplay=true\n";
         assert_eq!(
-            parse_launcher(text),
+            parse_launcher(text, ""),
             Launcher {
                 icon: Some("foo".into()),
                 program: Some("foo-bin".into()),
                 wm_class: Some("fooapp".into()),
                 name: Some("Foo".into()),
                 hidden: false,
+                elsewhere: false,
                 bare: Some("/opt/Foo/Foo-Bin".into()),
             }
         );
+    }
+
+    #[test]
+    fn a_launcher_for_another_desktop_names_an_app_only_when_alone() {
+        let away = |line: &str| parse_launcher(&format!("[Desktop Entry]\n{line}\n"), "X-Cinnamon:GNOME").elsewhere;
+        assert!(away("OnlyShowIn=KDE;"));
+        assert!(away("NotShowIn=KDE;GNOME;"));
+        assert!(!away("OnlyShowIn=GNOME;"));
+        assert!(!away("NotShowIn=KDE;"));
+
+        let mut index = Index {
+            current_desktop: "X-Cinnamon".into(),
+            ..Index::default()
+        };
+        let mut add = |file: &str, name: &str, exec: &str, extra: &str| {
+            let text = format!("[Desktop Entry]\nName={name}\nExec={exec}\nIcon=i\n{extra}\n");
+            index.add_launcher(Path::new(file), &text);
+        };
+        add("a-kde.desktop", "KDE Mon", "mon", "OnlyShowIn=KDE;");
+        add("b.desktop", "Mon", "mon", "");
+        add("c.desktop", "Control", "control", "OnlyShowIn=GNOME;");
+        assert_eq!(index.app(&request("mon", None)), Some("Mon".into()));
+        assert_eq!(index.app(&request("control", None)), Some("Control".into()));
     }
 
     #[test]

@@ -124,8 +124,9 @@ struct State {
 }
 
 /// What an icon is filed under: the program's path, else its name (other users' processes have no readable path).
+/// A script runs as its interpreter, which many unrelated programs share, so those are filed by name too.
 fn icon_key(p: &Proc) -> &str {
-    p.exe.as_deref().unwrap_or(&p.name)
+    p.exe.as_deref().filter(|e| !sys::is_interpreter(e)).unwrap_or(&p.name)
 }
 
 impl State {
@@ -1688,6 +1689,31 @@ fn language(settings: &Settings) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interpreters_do_not_share_an_icon_key() {
+        let proc = |name: &str, exe: &str| Proc {
+            pid: 1,
+            start: 0,
+            name: name.into(),
+            user: String::new(),
+            cpu_pct: 0.0,
+            mem_kb: 0,
+            warn: None,
+            state: 'S',
+            ppid: 1,
+            exe: Some(exe.into()),
+            pgrp: 0,
+            sid: 0,
+            tty: false,
+        };
+        let python = "/usr/bin/python3.12";
+        assert_ne!(
+            icon_key(&proc("mintreport", python)),
+            icon_key(&proc("mintreport-tray", python))
+        );
+        assert_eq!(icon_key(&proc("Web Content", "/usr/lib/ff")), "/usr/lib/ff");
+    }
 
     #[test]
     fn pie_slices() {

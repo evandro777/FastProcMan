@@ -325,6 +325,13 @@ impl Sampler {
                 Some(program) => (name, Some(program)),
                 None => (name, exe),
             };
+            // The kernel cuts a name to 15 bytes, and a script's program path only says which interpreter it is: two
+            // scripts (`cinnamon-settings`, `cinnamon-settings-users`) must not end up with one name.
+            let name = exe
+                .as_deref()
+                .filter(|e| name.len() == 15 && is_interpreter(e))
+                .and_then(|_| script_of(&fs::read(format!("{dir}/cmdline")).ok()?, &name))
+                .unwrap_or(name);
             let warn = suspicious(&name, exe.as_deref());
             let cpu_pct = self
                 .prev_ticks
@@ -612,6 +619,27 @@ fn is_appimage_mount(path: &str) -> bool {
         (Ok(d), Ok(t)) => d.dev() != t.dev(),
         _ => false,
     }
+}
+
+/// Programs that run scripts, so one exe stands for many unrelated applications (`python3.12`, `wish8.6`).
+pub fn is_interpreter(exe: &str) -> bool {
+    // A package upgrade leaves running scripts on a "deleted" interpreter.
+    let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
+    let base = exe.rsplit('/').next().unwrap_or_default();
+    let base = base.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    matches!(
+        base,
+        "python" | "perl" | "ruby" | "gjs-console" | "bash" | "dash" | "sh" | "wish" | "tclsh" | "lua" | "php"
+    )
+}
+
+/// The whole name behind a cut-off process name: the file name of the argument that starts with it.
+fn script_of(cmdline: &[u8], name: &str) -> Option<String> {
+    cmdline
+        .split(|b| *b == 0)
+        .filter_map(|a| a.rsplit(|b| *b == b'/').next())
+        .find(|a| a.starts_with(name.as_bytes()))
+        .map(|a| String::from_utf8_lossy(a).trim_end().to_string())
 }
 
 /// The dynamic loader of a Flatpak runtime, run as a program.
@@ -1150,6 +1178,22 @@ mod tests {
             None
         );
         assert_eq!(loaded_program(b"ld\0--library-path\0"), None);
+    }
+
+    #[test]
+    fn a_cut_off_script_name_is_read_from_the_command_line() {
+        let line = b"/usr/bin/python3\0/usr/bin/cinnamon-launcher\0--x\0";
+        assert_eq!(script_of(line, "cinnamon-launch").as_deref(), Some("cinnamon-launcher"));
+        let title = b"cinnamon-settings-users\0\0";
+        assert_eq!(
+            script_of(title, "cinnamon-settin").as_deref(),
+            Some("cinnamon-settings-users")
+        );
+        assert_eq!(script_of(b"python3\0-c\0pass\0", "cinnamon-launch"), None);
+        assert!(is_interpreter("/usr/bin/python3.12"));
+        assert!(is_interpreter("/usr/bin/python3.12 (deleted)"));
+        assert!(is_interpreter("/usr/bin/wish8.6"));
+        assert!(!is_interpreter("/usr/bin/shotwell"));
     }
 
     #[test]
