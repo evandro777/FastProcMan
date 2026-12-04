@@ -3,7 +3,7 @@ import {
 } from "std-widgets.slint";
 import { Family } from "family.slint";
 import { AboutCard, PrefRow } from "about.slint";
-import { AlertIcon, FilterBar, Icon, MenuButton, SearchBox, TabBar, TabItem } from "controls.slint";
+import { AlertIcon, DangerButton, FilterBar,Icon, MenuButton, SearchBox, TabBar, TabItem } from "controls.slint";
 
 // Strings built in Rust go through this global (never `format!` user-visible text in Rust).
 // Numbers are formatted in Rust and passed in as strings; the wording and units live here.
@@ -19,6 +19,8 @@ export global Tr {
     public pure function warning-deleted-note() -> string { return @tr("The program file was deleted or replaced after it started. Normal right after an update; otherwise worth checking."); }
     public pure function warning-temp-note() -> string { return @tr("Runs from a temporary folder, where downloaded or dropped programs often live."); }
     public pure function warning-name-note() -> string { return @tr("Its name differs from its program file. Common for browsers and Electron apps."); }
+    // Rust formats numbers with "." and swaps in this one.
+    public pure function decimal-point() -> string { return @tr("."); }
     public pure function size-b(v: string) -> string { return @tr("{} B", v); }
     public pure function size-kb(v: string) -> string { return @tr("{} KB", v); }
     public pure function size-mb(v: string) -> string { return @tr("{} MB", v); }
@@ -37,6 +39,7 @@ export global Tr {
     public pure function graph-processing() -> string { return @tr("Processing"); }
     public pure function graph-encode() -> string { return @tr("Video encode"); }
     public pure function graph-decode() -> string { return @tr("Video decode"); }
+    public pure function graph-video() -> string { return @tr("Video encode/decode"); }
     public pure function mem-summary(used: string, total: string, pct: string) -> string {
         return @tr("{} of {} ({}%)", used, total, pct);
     }
@@ -66,7 +69,7 @@ export global Tr {
     public pure function status-cancelled() -> string { return @tr("Cancelled"); }
     public pure function status-partial() -> string { return @tr("Some were quit; the rest need the password"); }
     public pure function status-refused() -> string {
-        return @tr("PID 1 and FastProcMan itself cannot be quit");
+        return @tr("That cannot be done to PID 1 or to FastProcMan itself");
     }
     public pure function status-failed(err: string) -> string { return @tr("Failed: {}", err); }
     public pure function status-suspended(label: string) -> string { return @tr("Suspended {}", label); }
@@ -180,6 +183,8 @@ export struct GraphData {
     extra-pie: string,
     // One "n: 12%" label per CPU core, shown as a grid; empty for none.
     cores: [string],
+    // The same cores as 0..1, for the bar behind each label.
+    loads: [float],
 }
 
 // An in-window overlay, not a second window: closing Main always ends the app, and ui-snapshot.sh can capture it.
@@ -250,10 +255,12 @@ component LimitRow inherits PrefRow {
     }
 }
 
-// Options. Like Confirm it has no FocusScope around the card: `Main.shortcuts` answers Escape and Space for it (a
-// closing popup menu hands the keyboard focus back to what had it, so the overlay cannot hold it). The spin boxes
-// can take the focus themselves, and then keys no longer pass `shortcuts`: the small scope below answers Escape.
+// Options. It takes the focus when it opens, so Tab reaches its controls; the scope around them answers Escape. Tab
+// past the last one lands behind the dialog, where `Main.shortcuts` bumps `refocus` to bring it back.
 component Settings inherits Rectangle {
+    in property <int> refocus;
+    changed refocus => { keys.focus(); }
+    init => { keys.focus(); }
     in-out property <AlertLimits> limits;
     callback limits-changed(AlertLimits);
     callback limits-reset();
@@ -283,7 +290,7 @@ component Settings inherits Rectangle {
         border-width: 1px;
         border-color: Family.hairline;
         TouchArea { }
-        FocusScope {
+        keys := FocusScope {
             width: parent.width;
             height: parent.height;
             key-pressed(event) => {
@@ -317,38 +324,48 @@ component Settings inherits Rectangle {
                     selected(_) => { root.language-changed(self.current-index); }
                 }
             }
-            PrefRow {
-                label: @tr("CPU % of the whole machine");
-                Switch {
-                    checked <=> root.cpu-whole-machine;
-                    toggled => { root.cpu-scope-changed(self.checked); }
+            // Each hint sits close under what it explains, apart from the next option.
+            VerticalLayout {
+                spacing: Family.gap-s;
+                PrefRow {
+                    label: @tr("CPU % of the whole machine");
+                    Switch {
+                        checked <=> root.cpu-whole-machine;
+                        toggled => { root.cpu-scope-changed(self.checked); }
+                    }
+                }
+                Text {
+                    text: @tr("Off: 100% is one core, so a busy process can pass 100%. On: 100% is all cores together.");
+                    wrap: word-wrap;
+                    font-size: Family.caption;
+                    color: Family.muted;
                 }
             }
-            Text {
-                text: @tr("Off: 100% is one core, so a busy process can pass 100%. On: 100% is all cores together.");
-                wrap: word-wrap;
-                font-size: Family.caption;
-                color: Family.muted;
-            }
-            PrefRow {
-                label: @tr("Group the tree by application");
-                Switch {
-                    checked <=> root.group-apps;
-                    toggled => { root.group-apps-changed(self.checked); }
+            VerticalLayout {
+                spacing: Family.gap-s;
+                PrefRow {
+                    label: @tr("Group the tree by application");
+                    Switch {
+                        checked <=> root.group-apps;
+                        toggled => { root.group-apps-changed(self.checked); }
+                    }
+                }
+                Text {
+                    text: @tr("Tree mode only. On: applications first, the rest under Processes. Off: one plain tree.");
+                    wrap: word-wrap;
+                    font-size: Family.caption;
+                    color: Family.muted;
                 }
             }
-            Text {
-                text: @tr("Tree mode only. On: applications first, the rest under Processes. Off: one plain tree.");
-                wrap: word-wrap;
-                font-size: Family.caption;
-                color: Family.muted;
-            }
-            Text { text: @tr("Slowdown warning"); font-weight: 600; }
-            Text {
-                text: @tr("When the banner shows and which processes it colours amber. Stall = the share of time programs waited.");
-                wrap: word-wrap;
-                font-size: Family.caption;
-                color: Family.muted;
+            VerticalLayout {
+                spacing: Family.gap-s;
+                Text { text: @tr("Slowdown warning"); font-weight: 600; }
+                Text {
+                    text: @tr("When the banner shows and which processes it colours amber. Stall = the share of time programs waited.");
+                    wrap: word-wrap;
+                    font-size: Family.caption;
+                    color: Family.muted;
+                }
             }
             LimitRow {
                 label: @tr("Memory watch: free memory under (%)");
@@ -430,8 +447,8 @@ component Confirm inherits Rectangle {
         TouchArea { }
         box := VerticalBox {
             alignment: start;
-            padding: 18px;
-            spacing: 14px;
+            padding: 16px;
+            spacing: Family.gap-l;
             HorizontalLayout {
                 spacing: 10px;
                 if root.service == 0 && root.icon.width > 0: Image {
@@ -466,9 +483,13 @@ component Confirm inherits Rectangle {
                 alignment: end;
                 spacing: 8px;
                 Button { text: @tr("Cancel"); clicked => { root.dismiss(); } }
-                Button {
-                    text: root.service == 1 ? @tr("Stop") : root.service == 2 ? @tr("Restart")
-                        : root.force ? @tr("Force quit") : @tr("Quit");
+                // Force quit loses unsaved work: it must not look like the safe action.
+                if root.service == 0 && root.force: DangerButton {
+                    text: @tr("Force quit");
+                    clicked => { root.accepted(); }
+                }
+                if root.service != 0 || !root.force: Button {
+                    text: root.service == 1 ? @tr("Stop") : root.service == 2 ? @tr("Restart") : @tr("Quit");
                     primary: true;
                     clicked => { root.accepted(); }
                 }
@@ -501,13 +522,29 @@ component PropRow inherits HorizontalLayout {
     }
 }
 
-// Escape is handled by `Main`, for the reason given at `Confirm`.
+// Takes the focus like `Settings`: arrows and page keys scroll it, Tab reaches Close.
 component Properties inherits Rectangle {
     in property <PropData> data;
+    in property <int> refocus;
     callback dismiss();
     background: Family.scrim;
+    changed refocus => { keys.focus(); }
+    init => { keys.focus(); }
+    function scroll-by(delta: length) {
+        scroll.content-y = clamp(scroll.content-y - delta, min(0px, scroll.visible-height - scroll.content-height), 0px);
+    }
 
     TouchArea { clicked => { root.dismiss(); } }
+    keys := FocusScope {
+        // Captured: a clicked (read-only) value would keep the arrows for its own cursor.
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape { root.dismiss(); return accept; }
+            if event.text == Key.UpArrow { root.scroll-by(-24px); return accept; }
+            if event.text == Key.DownArrow { root.scroll-by(24px); return accept; }
+            if event.text == Key.PageUp { root.scroll-by(-scroll.visible-height); return accept; }
+            if event.text == Key.PageDown { root.scroll-by(scroll.visible-height); return accept; }
+            return reject;
+        }
     Rectangle {
         width: min(580px, root.width - 32px);
         height: min(list.preferred-height + 110px, root.height - 32px);
@@ -520,7 +557,7 @@ component Properties inherits Rectangle {
         TouchArea { }
         VerticalBox {
             Text { text: @tr("Properties"); font-size: Family.page-title; font-weight: Family.page-weight; }
-            ScrollView {
+            scroll := ScrollView {
                 // `alignment: start`, or a short list would spread its rows over the whole card.
                 list := VerticalLayout {
                     alignment: start;
@@ -563,6 +600,7 @@ component Properties inherits Rectangle {
             }
         }
     }
+    }
 }
 
 // Keys are not handled here but by `Main`: a page-level focus scope only sees them while the focus is inside the page,
@@ -577,10 +615,12 @@ global Cols {
     in-out property <bool> wide: true;
     // Wide enough for a 7-digit PID (pid_max can be 4194304).
     out property <length> pid: 80px * self.k;
-    out property <length> user: (self.wide ? 136px : 96px) * self.k;
+    // Hidden in a narrow window, so the names stay readable.
+    out property <length> user: self.wide ? 136px * self.k : 0px;
     out property <length> cpu: 88px * self.k;
     out property <length> memory: 100px * self.k;
-    out property <length> warning: 130px * self.k;
+    // Set by `Main` from the longest translated warning.
+    in-out property <length> warning: 130px;
     // The ListView draws its 14 px scroll bar over the right edge of the rows: keep the text clear of it.
     out property <length> bar: 14px;
 }
@@ -760,7 +800,7 @@ component ProcRowItem inherits Rectangle {
             }
         }
         Cell { width: Cols.pid; text: root.info.pid; fg: root.fg; align: right; }
-        Cell { width: Cols.user; text: root.info.user; fg: root.fg; }
+        if Cols.wide: Cell { width: Cols.user; text: root.info.user; fg: root.fg; }
         Cell { width: Cols.cpu; text: root.info.cpu; fg: root.fg; align: right; }
         Cell { width: Cols.memory; text: root.info.memory; fg: root.fg; align: right; }
         Cell { width: Cols.warning; text: root.info.warning; fg: root.info.strong ? Family.danger : root.fg; }
@@ -768,6 +808,13 @@ component ProcRowItem inherits Rectangle {
 }
 
 component ProcessesPage inherits Rectangle {
+    // A hidden column must not stay the sorted one: the order would have no arrow to explain it.
+    property <bool> wide: Cols.wide;
+    changed wide => {
+        if !self.wide && root.sort-col == 2 {
+            root.sort-by(4);
+        }
+    }
     in property <[ProcRow]> rows;
     in property <string> selected-label;
     // `selected-label` as it was when the menu opened: Suspend, Resume and Priority act only if it still matches
@@ -993,7 +1040,7 @@ component ProcessesPage inherits Rectangle {
                             ascending: root.sort-asc;
                             clicked => { root.sort-by(1); }
                         }
-                        HeaderCell {
+                        if Cols.wide: HeaderCell {
                             width: Cols.user;
                             title: @tr("User");
                             active: root.sort-col == 2;
@@ -1081,7 +1128,7 @@ component ProcessesPage inherits Rectangle {
                 height: parent.height;
                 // Nothing to match when no filter is active: say there are no processes, and how to clear a filter.
                 text: root.filter == "" && !root.suspicious-only ? @tr("No processes")
-                    : root.filter == "" ? @tr("No matching processes")
+                    : root.filter == "" ? @tr("No suspicious processes")
                     : @tr("No matching processes") + "\n" + @tr("Press Esc to clear the filter");
                 horizontal-alignment: center;
                 vertical-alignment: center;
@@ -1096,7 +1143,7 @@ component ProcessesPage inherits Rectangle {
 global SvcCols {
     in-out property <float> k: 1;
     out property <length> pid: 68px * self.k;
-    out property <length> user: (Cols.wide ? 136px : 88px) * self.k;
+    out property <length> user: Cols.wide ? 136px * self.k : 0px;
     out property <length> cpu: 72px * self.k;
     out property <length> memory: 92px * self.k;
     out property <length> status: 104px * self.k;
@@ -1129,7 +1176,7 @@ component ServiceRowItem inherits Rectangle {
         padding-right: Cols.bar;
         Cell { horizontal-stretch: 1; min-width: 80px; text: root.info.name; fg: root.fg; }
         Cell { width: SvcCols.pid; text: root.info.pid; fg: root.fg; align: right; }
-        Cell { width: SvcCols.user; text: root.info.user; fg: root.fg; }
+        if Cols.wide: Cell { width: SvcCols.user; text: root.info.user; fg: root.fg; }
         Cell { width: SvcCols.cpu; text: root.info.cpu; fg: root.fg; align: right; }
         Cell { width: SvcCols.memory; text: root.info.memory; fg: root.fg; align: right; }
         // Status is already the translated word, so compare with the same `Tr` function Rust used to fill it.
@@ -1144,7 +1191,16 @@ component ServiceRowItem inherits Rectangle {
 }
 
 component ServicesPage inherits Rectangle {
+    // As on the Processes page: back to Name when the sorted User column is hidden.
+    property <bool> wide: Cols.wide;
+    changed wide => {
+        if !self.wide && root.sort-col == 2 {
+            root.sort-by(0);
+        }
+    }
     in property <[ServiceRow]> rows;
+    // A list with services in it has arrived (an empty one may mean systemctl did not answer).
+    in property <bool> listed;
     in-out property <int> selected-row: -1;
     in-out property <string> filter;
     in-out property <int> status-index: 0;
@@ -1196,7 +1252,8 @@ component ServicesPage inherits Rectangle {
             spacing: 8px;
             search := SearchBox {
                 horizontal-stretch: 1;
-                placeholder: @tr("Filter by service name (Ctrl+F)");
+                // Short: at 640 px the box is narrow, and the tab already says Services.
+                placeholder: @tr("Filter (Ctrl+F)");
                 text <=> root.filter;
                 edited(t) => { root.filter-changed(t); }
                 // The box takes Escape itself, so `Main` would never see it.
@@ -1246,7 +1303,7 @@ component ServicesPage inherits Rectangle {
                             ascending: root.sort-asc;
                             clicked => { root.sort-by(1); }
                         }
-                        HeaderCell {
+                        if Cols.wide: HeaderCell {
                             width: SvcCols.user;
                             title: @tr("User");
                             active: root.sort-col == 2;
@@ -1306,8 +1363,10 @@ component ServicesPage inherits Rectangle {
             if root.rows.length == 0: Text {
                 width: parent.width;
                 height: parent.height;
-                text: root.filter == "" ? @tr("No matching services")
-                    : @tr("No matching services") + "\n" + @tr("Press Esc to clear the filter");
+                // 2 is the Failed segment: finding none there is good news, not a failed search.
+                text: root.filter == "" && root.status-index == 2 && root.startup-index == 0 && root.listed ? @tr("No failed services")
+                    : root.filter == "" ? @tr("No matching services")
+                    :@tr("No matching services") + "\n" + @tr("Press Esc to clear the filter");
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
@@ -1373,19 +1432,34 @@ component GraphCard inherits Rectangle {
             }
             if root.data.extra-pie != "": Pie { slice: root.data.extra-pie; tint: root.colors[1]; y: 1px; }
         }
-        // Per-core load as numbers. Not built when empty (an empty grid caps the card's width).
+        // Per-core load: a number over a bar, so the busy core stands out. Not built when empty (an empty grid caps the card's width).
         // At most four rows, so 8 cores make 4 columns and 32 make 8, and the graph keeps its height.
         if root.data.cores.length > 0: GridLayout {
-            spacing-horizontal: 8px;
+            spacing-horizontal: 4px;
+            spacing-vertical: 2px;
             vertical-stretch: 0;
-            for label[i] in root.data.cores: Text {
+            for label[i] in root.data.cores: Rectangle {
                 property <int> columns: Math.max(4, Math.ceil(root.data.cores.length / 4));
                 row: Math.floor(i / columns);
                 col: Math.mod(i, columns);
-                text: label;
-                font-size: Family.caption;
-                color: Family.muted;
-                overflow: elide;
+                height: core-text.preferred-height;
+                preferred-width: 0px;
+                horizontal-stretch: 1;
+                border-radius: 2px;
+                background: Palette.foreground.with-alpha(0.06);
+                Rectangle {
+                    x: 0px;
+                    width: parent.width * clamp(root.data.loads[i], 0, 1);
+                    border-radius: 2px;
+                    background: root.colors[0].with-alpha(0.3);
+                }
+                core-text := Text {
+                    x: 4px;
+                    width: parent.width - 8px;
+                    text: label;
+                    font-size: Family.caption;
+                    overflow: elide;
+                }
             }
         }
         // Series colours are repeated here because the lines alone do not say which is which.
@@ -1502,6 +1576,7 @@ component FsRowItem inherits Rectangle {
     in property <FsRow> info;
     in property <bool> odd;
     in property <length> meter;
+    in property <bool> narrow;
     in property <length> kind-w;
     in property <length> total-w;
     // The Used column is its meter plus this.
@@ -1518,13 +1593,13 @@ component FsRowItem inherits Rectangle {
         padding-right: Cols.bar;
         Cell { horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; text: root.info.device; fg: root.fg; }
         Cell { horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; text: root.info.target; fg: root.fg; }
-        Cell { width: root.kind-w; text: root.info.kind; fg: root.fg; }
+        if !root.narrow: Cell { width: root.kind-w; text: root.info.kind; fg: root.fg; }
         Cell { width: root.total-w; text: root.info.total; fg: root.fg; align: right; }
         // The meter makes a nearly full disk stand out before any number is read.
         HorizontalLayout {
             width: root.meter + root.used-w;
-            padding-left: 8px;
-            Rectangle {
+            padding-left: root.narrow ? 0px : 8px;
+            if !root.narrow: Rectangle {
                 width: root.meter;
                 height: 8px;
                 y: (parent.height - self.height) / 2;
@@ -1538,7 +1613,13 @@ component FsRowItem inherits Rectangle {
                     background: root.info.fill >= 0.9 ? Family.warning : Palette.accent-background;
                 }
             }
-            Cell { horizontal-stretch: 1; text: root.info.used; fg: root.fg; }
+            // With no meter, the text itself says a disk is nearly full.
+            Cell {
+                horizontal-stretch: 1;
+                text: root.info.used;
+                alert: root.narrow && root.info.fill >= 0.9;
+                fg: self.alert ? Family.warning : root.fg;
+            }
         }
         Cell { width: root.free-w; text: root.info.free; fg: root.fg; align: right; }
     }
@@ -1548,11 +1629,11 @@ component FileSystemsPage inherits Rectangle {
     in property <[FsRow]> rows;
     // False until the first list arrives.
     in property <bool> ready;
-    // A narrow window keeps a short meter, or the device and mount names would be cut to nothing.
-    property <length> meter: root.width < 760px ? 32px : 96px;
+    // A narrow window drops Type and the meter, or the device and mount names would be cut to nothing.
+    property <bool> narrow: root.width < 760px;
+    property <length> meter: root.narrow ? 0px : 96px;
     // The number columns are as wide as their longest expected value in this PC's font (plus the cell's padding), so
     // a wider font does not cut them. Device and Mounted on share the rest.
-    // shortcut: a large font in a 640 px window leaves the names a few letters; hide Type or the meter there if reported.
     kind-probe := Text { visible: false; text: "fuseblk"; }
     total-probe := Text { visible: false; text: "8888.88 MB"; }
     share-probe := Text { visible: false; text: "8888.88 MB (100%)"; }
@@ -1580,7 +1661,7 @@ component FileSystemsPage inherits Rectangle {
                         // Not sortable: the order is the system's mount order, `/` first.
                         HeaderCell { horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; title: @tr("Device"); }
                         HeaderCell { horizontal-stretch: 1; min-width: 60px; preferred-width: 0px; title: @tr("Mounted on"); }
-                        HeaderCell { width: root.kind-w; title: @tr("Type"); }
+                        if !root.narrow: HeaderCell { width: root.kind-w; title: @tr("Type"); }
                         HeaderCell { width: root.total-w; title: @tr("Total"); align: right; }
                         HeaderCell { width: root.meter + root.used-w; title: @tr("Used"); }
                         HeaderCell { width: root.free-w; title: @tr("Free"); align: right; }
@@ -1596,6 +1677,7 @@ component FileSystemsPage inherits Rectangle {
                         info: data;
                         odd: mod(i, 2) == 1;
                         meter: root.meter;
+                        narrow: root.narrow;
                         kind-w: root.kind-w;
                         total-w: root.total-w;
                         used-w: root.used-w;
@@ -1649,7 +1731,17 @@ export component Main inherits Window {
     in-out property <bool> suspicious-only;
     in-out property <bool> tree: false;
     in property <string> count-text;
-    in property <string> status;
+    // What stays true for the whole run (the sandbox warning): shown whenever there is no `status` over it.
+    in property <bool> sandboxed;
+    // An action's result: cleared after a while so it does not read as current.
+    in-out property <string> status;
+    // shortcut: the same text set again does not restart the wait; set it from a function if that is noticed.
+    status-timer := Timer {
+        interval: 10s;
+        running: root.status != "";
+        triggered => { root.status = ""; }
+    }
+    changed status => { status-timer.restart(); }
     // Slowdown banner ("" = none): the message, whether it is already danger (red) and up to three culprits. A click
     // on one selects it (Rust), and Delete then asks to end it.
     in property <string> alert-text;
@@ -1669,10 +1761,12 @@ export component Main inherits Window {
     // Set by the Processes page when its context menu opens; see `ProcessesPage.menu-label`.
     in-out property <string> menu-label;
     in-out property <bool> properties-open: false;
+    property <int> dialog-refocus;
     in property <PropData> prop-data;
     in property <bool> graphs-ready;
     in property <[GraphData]> graphs;
     in property <[ServiceRow]> services;
+    in property <bool> services-listed;
     in-out property <int> svc-selected-row: -1;
     in-out property <string> svc-filter;
     in property <string> svc-selected-label;
@@ -1765,16 +1859,23 @@ export component Main inherits Window {
     ref-probe := Text { visible: false; text: "0123456789"; }
     property <float> font-k: ref-probe.preferred-width / 69px;
     property <bool> wide: root.width >= 760px;
-    property <float> proc-k: max(1, min(root.font-k, (root.width - 130px) / (root.wide ? 534px : 494px)));
-    property <float> svc-k: max(1, min(root.font-k, (root.width - 110px) / (root.wide ? 572px : 524px)));
+    // The warning column holds its longest translated text, whole.
+    warn-deleted := Text { visible: false; text: Tr.warning-deleted(); }
+    warn-temp := Text { visible: false; text: Tr.warning-temp(); }
+    warn-name := Text { visible: false; text: Tr.warning-name(); }
+    property <length> warning-w: max(warn-deleted.preferred-width, max(warn-temp.preferred-width, warn-name.preferred-width)) + 20px;
+    property <float> proc-k: max(1, min(root.font-k, (root.width - 130px - root.warning-w) / (root.wide ? 404px : 268px)));
+    property <float> svc-k: max(1, min(root.font-k, (root.width - 110px) / (root.wide ? 572px : 436px)));
     function size-columns() {
         Cols.wide = root.wide;
+        Cols.warning = root.warning-w;
         Cols.k = root.proc-k;
         SvcCols.k = root.svc-k;
     }
     init => { root.size-columns(); }
     changed wide => { root.size-columns(); }
     changed proc-k => { root.size-columns(); }
+    changed warning-w => { root.size-columns(); }
     changed svc-k => { root.size-columns(); }
 
     // Switching tabs hides the page that held the focus (the filter box or the table), and Slint then drops the focus
@@ -1808,16 +1909,13 @@ export component Main inherits Window {
                 }
                 return accept;
             }
-            if root.properties-open {
-                if event.text == Key.Escape { root.properties-open = false; }
-                return accept;
-            }
-            if root.settings-open {
+            // These two hold the focus themselves; keys arrive here only after Tab walked out behind them.
+            if root.properties-open || root.settings-open {
                 if event.text == Key.Escape {
+                    root.properties-open = false;
                     root.settings-open = false;
-                } else if event.text == " " {
-                    root.cpu-whole-machine = !root.cpu-whole-machine;
-                    root.cpu-scope-changed(root.cpu-whole-machine);
+                } else if event.text == Key.Tab || event.text == Key.Backtab {
+                    root.dialog-refocus += 1;
                 }
                 return accept;
             }
@@ -1902,6 +2000,9 @@ export component Main inherits Window {
         }
 
         VerticalLayout {
+            // `x` keeps the window from sizing itself from this layout: the bottom bar depends on the window's width,
+            // which would otherwise be a binding loop. The minimum size is set on the window.
+            x: 0px;
             width: parent.width;
             height: parent.height;
             // Slowdown banner, on every tab. Amber while there is still room, red once the system is stalling or
@@ -1999,6 +2100,7 @@ export component Main inherits Window {
                         height: parent.height;
                         visible: root.page == 2;
                         rows: root.services;
+                        listed: root.services-listed;
                         selected-row <=> root.svc-selected-row;
                         filter <=> root.svc-filter;
                         filter-changed(t) => { root.svc-filter-changed(t); }
@@ -2083,10 +2185,12 @@ export component Main inherits Window {
                         shortcuts.focus();
                     }
                 }
-                // Same path as Delete: `ask` opens Confirm, which is the only way to end a process. Not in tree mode:
-                // with Expand/Collapse the bar overflows 640 px in pt_BR and pushes the Refresh box out of the window.
-                if !root.tree && root.page == 0: Button {
-                    text: @tr("Quit…");
+                // Same path as Delete: `ask` opens Confirm, which is the only way to end a process. In tree mode only
+                // from 690 px (scaled with the font): next to Expand/Collapse it would overflow a narrow window in pt_BR
+                // and push the Refresh box out.
+                if root.page == 0 && (!root.tree || root.width >= 690px * Cols.k): Button {
+                    // Says "process": alone, in the window's footer, "Quit…" reads as quitting this app.
+                    text: @tr("Quit process…");
                     enabled: root.selected-label != "";
                     clicked => {
                         root.ask(false);
@@ -2094,7 +2198,8 @@ export component Main inherits Window {
                     }
                 }
                 Text {
-                    text: root.status;
+                    // Translated here, not in Rust, so it follows a language change.
+                    text: root.status != "" ? root.status : root.sandboxed ? Tr.status-sandboxed() : "";
                     vertical-alignment: center;
                     overflow: elide;
                     horizontal-stretch: 1;
@@ -2124,6 +2229,7 @@ export component Main inherits Window {
     if root.settings-open: Settings {
         width: root.width;
         height: root.height;
+        refocus: root.dialog-refocus;
         limits <=> root.limits;
         limits-changed(l) => { root.limits-changed(l); }
         limits-reset => { root.limits-reset(); }
@@ -2150,14 +2256,16 @@ export component Main inherits Window {
         kids: root.confirm-kids;
         tree <=> root.confirm-tree;
         service: root.confirm-service;
-        dismiss => { root.confirm-open = false; }
-        accepted => { root.confirm-accept(); }
+        // A clicked button takes the focus and then disappears with the dialog: hand the keyboard back.
+        dismiss => { root.confirm-open = false; shortcuts.focus(); }
+        accepted => { root.confirm-accept(); shortcuts.focus(); }
     }
 
     if root.properties-open: Properties {
         width: root.width;
         height: root.height;
         data: root.prop-data;
-        dismiss => { root.properties-open = false; }
+        refocus: root.dialog-refocus;
+        dismiss => { root.properties-open = false; shortcuts.focus(); }
     }
 }

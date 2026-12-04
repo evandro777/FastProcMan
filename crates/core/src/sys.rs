@@ -312,6 +312,19 @@ impl Sampler {
             let exe = fs::read_link(format!("{dir}/exe"))
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned());
+            // A Flatpak helper on the host may run under the runtime's loader: it is the program it loads, not the loader.
+            let (name, exe) = match exe
+                .as_deref()
+                .filter(|e| is_runtime_loader(e))
+                .and_then(|_| loaded_program(&fs::read(format!("{dir}/cmdline")).ok()?))
+            {
+                Some(program) if name.starts_with("ld-linux") => {
+                    let base = program.rsplit('/').next().unwrap_or_default().to_string();
+                    (base, Some(program))
+                }
+                Some(program) => (name, Some(program)),
+                None => (name, exe),
+            };
             let warn = suspicious(&name, exe.as_deref());
             let cpu_pct = self
                 .prev_ticks
@@ -601,6 +614,24 @@ fn is_appimage_mount(path: &str) -> bool {
     }
 }
 
+/// The dynamic loader of a Flatpak runtime, run as a program.
+fn is_runtime_loader(exe: &str) -> bool {
+    let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
+    exe.contains("/flatpak/runtime/") && exe.rsplit('/').next().is_some_and(|base| base.starts_with("ld-linux"))
+}
+
+/// The program a loader's command line runs, only if it belongs to a Flatpak app: `ld.so [--library-path DIRS] PROG`.
+/// Any other shape gives `None`, so the process stays judged as the loader it is.
+fn loaded_program(cmdline: &[u8]) -> Option<String> {
+    let mut args = cmdline.split(|b| *b == 0).skip(1);
+    let mut arg = args.next()?;
+    if arg == b"--library-path" {
+        arg = args.nth(1)?;
+    }
+    let program = String::from_utf8_lossy(arg).into_owned();
+    (program.contains("/flatpak/app/") && !program.contains("/../")).then_some(program)
+}
+
 /// `suspicious` with the mount check injected, so the rules can be tested without a real mount.
 fn suspicious_in(name: &str, exe: Option<&str>, is_mount: impl Fn(&str) -> bool) -> Option<Reason> {
     let exe = exe?;
@@ -715,11 +746,15 @@ fn run_with_pkexec(tool: &str, args: &[String]) -> Result<(), KillError> {
     }
 }
 
-/// The PIDs `kill` was not allowed to signal, from lines like `/usr/bin/kill: (1): Operation not permitted`.
+/// The PIDs `kill` was not allowed to signal. procps writes `kill: (1): Operation not permitted`, util-linux
+/// `kill: sending signal to 1 failed: Operation not permitted`.
 fn denied_pids(err: &str) -> Vec<&str> {
     err.lines()
         .filter(|l| l.contains("not permitted"))
-        .filter_map(|l| Some(l.split_once('(')?.1.split_once(')')?.0))
+        .filter_map(|l| match l.split_once("sending signal to ") {
+            Some((_, rest)) => Some(rest.split_once(" failed")?.0),
+            None => Some(l.split_once('(')?.1.split_once(')')?.0),
+        })
         .filter(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
         .collect()
 }
@@ -761,13 +796,14 @@ pub fn signal(pid: u32, start: u64, sig: Signal) -> Result<(), KillError> {
 fn descendants_of(table: &[(u32, u32, u64)], root: u32) -> Vec<(u32, u64)> {
     let mut seen = std::collections::HashSet::from([root]);
     let mut out: Vec<(u32, u64)> = vec![];
-    let mut frontier = vec![root];
+    // A set: this runs every tick on the UI thread, and a fork bomb makes one level thousands wide.
+    let mut frontier = std::collections::HashSet::from([root]);
     while !frontier.is_empty() {
-        let mut next = vec![];
+        let mut next = std::collections::HashSet::new();
         for &(pid, ppid, start) in table {
             if frontier.contains(&ppid) && seen.insert(pid) {
                 out.push((pid, start));
-                next.push(pid);
+                next.insert(pid);
             }
         }
         frontier = next;
@@ -820,6 +856,9 @@ pub fn signal_tree(pid: u32, start: u64, sig: Signal) -> Result<(), KillError> {
 
 /// Sets the nice value (-20..=19) of the process `(pid, start)`. Raising the priority needs root, hence pkexec.
 pub fn renice(pid: u32, start: u64, nice: i32) -> Result<(), KillError> {
+    if pid == 1 {
+        return Err(KillError::Refused);
+    }
     if !same_process(pid, start) {
         return Err(KillError::Exited);
     }
@@ -1083,9 +1122,34 @@ mod tests {
         assert_eq!(denied_pids(err), ["1"]);
         assert!(partly_done(err, 3));
         assert!(!partly_done(err, 2), "one refused, one gone: nothing was signalled");
+        let util_linux = "kill: sending signal to 1 failed: Operation not permitted\n\
+                          kill: sending signal to 99999999 failed: No such process";
+        assert_eq!(denied_pids(util_linux), ["1"]);
+        assert!(partly_done(util_linux, 3) && !partly_done(util_linux, 2));
         // renice names no PID in parentheses this way: retry as it was, and never "partial".
         let renice = "renice: failed to set priority for 7 (process ID): Operation not permitted";
         assert!(denied_pids(renice).is_empty() && !partly_done(renice, 3));
+    }
+
+    #[test]
+    fn a_flatpak_helper_under_the_runtime_loader_is_the_program_it_loads() {
+        let ld = "/var/lib/flatpak/runtime/org.freedesktop.Platform/x86_64/26.08/abc/files/lib/ld-linux-x86-64.so.2";
+        assert!(is_runtime_loader(ld));
+        assert!(!is_runtime_loader("/usr/lib/ld-linux-x86-64.so.2"));
+        let app = "/var/lib/flatpak/app/org.x.Y/x86_64/master/abc/files/bin/tool";
+        let line = format!("{ld}\0--library-path\0/a:/b\0{app}\0-v\0");
+        assert_eq!(loaded_program(line.as_bytes()).as_deref(), Some(app));
+        assert_eq!(
+            loaded_program(format!("{ld}\0{app}\0").as_bytes()).as_deref(),
+            Some(app)
+        );
+        // A program elsewhere is not renamed, whatever an argument after it says; nor is a path that climbs out.
+        assert_eq!(loaded_program(format!("{ld}\0/tmp/evil\0{app}\0").as_bytes()), None);
+        assert_eq!(
+            loaded_program(format!("{ld}\0/x/flatpak/app/../../../tmp/evil\0").as_bytes()),
+            None
+        );
+        assert_eq!(loaded_program(b"ld\0--library-path\0"), None);
     }
 
     #[test]
@@ -1404,6 +1468,7 @@ mod tests {
     #[test]
     fn signal_tree_refuses_pid_1_and_ourselves_and_a_stale_start() {
         assert_eq!(signal_tree(1, 0, Signal::Term), Err(KillError::Refused));
+        assert_eq!(renice(1, 0, 5), Err(KillError::Refused));
         let me = std::process::id();
         assert_eq!(signal_tree(me, 0, Signal::Kill), Err(KillError::Refused));
         assert_eq!(signal_tree(2_000_000_000, 5, Signal::Term), Err(KillError::Exited));

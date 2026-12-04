@@ -84,6 +84,8 @@ struct State {
     cpu_busy: u8,
     /// `(pid, start)` the Properties dialog shows. Not the selection: that follows the table, this is fixed at open.
     props: Option<(u32, u64)>,
+    /// Processes whose Properties are being read right now (see `read_details`).
+    reading: HashSet<(u32, u64)>,
     /// Column and ascending; Memory descending to start.
     sort: (usize, bool),
     filter: String,
@@ -162,6 +164,7 @@ thread_local! {
         alert: Vec::new(),
         cpu_busy: 0,
         props: None,
+        reading: HashSet::new(),
         sort: (4, false),
         filter: String::new(),
         strong_only: false,
@@ -260,9 +263,14 @@ fn scale(bytes: f64) -> (u8, String) {
     }
 }
 
+/// A formatted number with the language's decimal separator. Never for SVG path data.
+fn localized(tr: &Tr, n: String) -> SharedString {
+    n.replace('.', &tr.invoke_decimal_point()).into()
+}
+
 fn size(tr: &Tr, bytes: f64) -> SharedString {
     let (unit, n) = scale(bytes);
-    let n = n.into();
+    let n = localized(tr, n);
     match unit {
         0 => tr.invoke_size_b(n),
         1 => tr.invoke_size_kb(n),
@@ -520,7 +528,7 @@ impl State {
                             },
                             pid: SharedString::new(),
                             user: SharedString::new(),
-                            cpu: format!("{:.1}", self.cpu_shown(s.cpu)).into(),
+                            cpu: localized(tr, format!("{:.1}", self.cpu_shown(s.cpu))),
                             memory: size(tr, s.mem_kb as f64 * 1024.0),
                             // Only a strong warning inside the closed group, so the red flag is not lost behind it.
                             warning: warning_text(tr, s.hidden_warn),
@@ -542,7 +550,7 @@ impl State {
                         name: p.name.as_str().into(),
                         pid: p.pid.to_string().into(),
                         user: p.user.as_str().into(),
-                        cpu: format!("{:.1}", self.cpu_shown(s.cpu)).into(),
+                        cpu: localized(tr, format!("{:.1}", self.cpu_shown(s.cpu))),
                         memory: size(tr, s.mem_kb as f64 * 1024.0),
                         warning: warning_text(tr, reason),
                         strong: reason.is_some_and(Reason::is_strong),
@@ -614,8 +622,15 @@ impl State {
                 h.cores
                     .iter()
                     .enumerate()
-                    .map(|(i, c)| tr.invoke_labelled(i.to_string().into(), tr.invoke_percent(pct_text(last(c)))))
+                    .map(|(i, c)| tr.invoke_labelled((i + 1).to_string().into(), tr.invoke_percent(pct_text(last(c)))))
                     .collect(),
+            ),
+            loads: ModelRc::from(
+                h.cores
+                    .iter()
+                    .map(|c| (last(c) / 100.0) as f32)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
             ),
             ..Default::default()
         }];
@@ -669,11 +684,19 @@ impl State {
         });
 
         for (g, q) in s.gpus.iter().zip(&h.gpus) {
-            // Encode, decode and memory are absent when the driver does not report them (AMD, Intel): drop their lines and legend.
+            // Encode, decode and memory are absent when the driver does not report them (AMD, Intel in part): drop their
+            // lines and legend.
+            let video = if g.video_both {
+                tr.invoke_graph_video()
+            } else {
+                tr.invoke_graph_encode()
+            };
+            // The video figures have no place of their own on the card, so the legend carries them.
+            let now = |name, v: &VecDeque<f64>| tr.invoke_labelled(name, tr.invoke_percent(pct_text(last(v))));
             let parts = [
                 (tr.invoke_graph_processing(), true, &q[0]),
-                (tr.invoke_graph_encode(), g.enc.is_some(), &q[1]),
-                (tr.invoke_graph_decode(), g.dec.is_some(), &q[2]),
+                (now(video, &q[1]), g.enc.is_some(), &q[1]),
+                (now(tr.invoke_graph_decode(), &q[2]), g.dec.is_some(), &q[2]),
                 (tr.invoke_graph_memory(), g.mem_total > 0, &q[3]),
             ];
             let shown: Vec<_> = parts.iter().filter(|p| p.1).collect();
@@ -916,6 +939,15 @@ enum Action {
     Nice(i32),
 }
 
+/// Whether the dialog (End, Kill) or the context menu (the rest) that asked for `action` named the `selected` process.
+fn was_named(action: Action, confirm_label: &str, menu_label: &str, selected: &str) -> bool {
+    let named = match action {
+        Action::Signal(Signal::Term | Signal::Kill) => confirm_label,
+        _ => menu_label,
+    };
+    named == selected
+}
+
 fn act_selected(ui: &Main, tx: &mpsc::Sender<Cmd>, action: Action) {
     // Fixtures use made-up PIDs; never signal anything for them.
     if fixtures::mode().is_some() {
@@ -929,11 +961,8 @@ fn act_selected(ui: &Main, tx: &mpsc::Sender<Cmd>, action: Action) {
     // End and Kill come from the Confirm dialog, the rest from the context menu. In tree mode the selection can move
     // to an ancestor while either is open (the process lost its parent and the new one is collapsed): never act on
     // something the dialog or the menu did not name.
-    let named = match action {
-        Action::Signal(Signal::Term | Signal::Kill) => ui.get_confirm_label(),
-        _ => ui.get_menu_label(),
-    };
-    if named != ui.global::<Tr>().invoke_process_label(name.as_str().into(), pid as i32) {
+    let current = ui.global::<Tr>().invoke_process_label(name.as_str().into(), pid as i32);
+    if !was_named(action, &ui.get_confirm_label(), &ui.get_menu_label(), &current) {
         ui.set_status(ui.global::<Tr>().invoke_status_exited());
         return;
     }
@@ -1059,7 +1088,10 @@ fn prop_data(tr: &Tr, p: &Proc, d: &sys::Details) -> PropData {
         threads: d.threads.to_string().into(),
         priority: d.nice.to_string().into(),
         age: age(tr, d.age_secs),
-        cpu: tr.invoke_percent(format!("{:.1}", APP.with_borrow(|s| s.cpu_shown(p.cpu_pct))).into()),
+        cpu: tr.invoke_percent(localized(
+            tr,
+            format!("{:.1}", APP.with_borrow(|s| s.cpu_shown(p.cpu_pct))),
+        )),
         memory: size(tr, p.mem_kb as f64 * 1024.0),
         resident: kb_text(tr, d.resident_kb),
         shared: kb_text(tr, d.shared_kb),
@@ -1081,7 +1113,50 @@ fn prop_data(tr: &Tr, p: &Proc, d: &sys::Details) -> PropData {
     }
 }
 
-/// Reads `/proc` for the selected process now (never on the sampling path) and opens the dialog.
+/// Reads `/proc/<pid>` on its own thread: reading the command line of a process stuck on memory (a thrashing machine)
+/// can block, and the window must not. One read per process at a time, so a stuck one does not pile up threads.
+fn read_details(ui: &Main, p: Proc, opening: bool) {
+    let key = (p.pid, p.start);
+    if !APP.with_borrow_mut(|s| s.reading.insert(key)) {
+        return;
+    }
+    let weak = ui.as_weak();
+    thread::spawn(move || {
+        let details = sys::details(p.pid, p.start);
+        let _ = weak.upgrade_in_event_loop(move |ui| {
+            APP.with_borrow_mut(|s| s.reading.remove(&key));
+            show_details(&ui, &p, details, opening);
+        });
+    });
+}
+
+fn show_details(ui: &Main, p: &Proc, details: Option<sys::Details>, opening: bool) {
+    // Asked for another process since, or closed while a refresh was reading: the answer is stale.
+    if APP.with_borrow(|s| s.props) != Some((p.pid, p.start)) || (!opening && !ui.get_properties_open()) {
+        return;
+    }
+    // A late answer must not open over a dialog the user has moved on to.
+    if opening && (ui.get_confirm_open() || ui.get_settings_open() || ui.get_about_open()) {
+        return;
+    }
+    let tr = ui.global::<Tr>();
+    match details {
+        Some(d) => {
+            ui.set_prop_data(prop_data(&tr, p, &d));
+            ui.set_properties_open(true);
+        }
+        None if opening => ui.set_status(tr.invoke_status_exited()),
+        None => show_exited(ui),
+    }
+}
+
+fn show_exited(ui: &Main) {
+    let mut data = ui.get_prop_data();
+    data.state = ui.global::<Tr>().invoke_state_exited();
+    ui.set_prop_data(data);
+}
+
+/// Opens the Properties of the selected process, as soon as they are read.
 fn open_properties(ui: &Main) {
     let selected = APP.with_borrow(|s| {
         let (pid, start, _) = s.selected.as_ref()?;
@@ -1090,19 +1165,11 @@ fn open_properties(ui: &Main) {
     let Some(p) = selected else {
         return;
     };
-    let details = if fixtures::mode().is_some() {
-        Some(fixtures::details())
+    APP.with_borrow_mut(|s| s.props = Some((p.pid, p.start)));
+    if fixtures::mode().is_some() {
+        show_details(ui, &p, Some(fixtures::details()), true);
     } else {
-        sys::details(p.pid, p.start)
-    };
-    let tr = ui.global::<Tr>();
-    match details {
-        Some(d) => {
-            APP.with_borrow_mut(|s| s.props = Some((p.pid, p.start)));
-            ui.set_prop_data(prop_data(&tr, &p, &d));
-            ui.set_properties_open(true);
-        }
-        None => ui.set_status(tr.invoke_status_exited()),
+        read_details(ui, p, true);
     }
 }
 
@@ -1117,14 +1184,9 @@ fn update_properties(ui: &Main) {
         return;
     };
     let proc = APP.with_borrow(|s| s.procs.iter().find(|p| (p.pid, p.start) == (pid, start)).cloned());
-    let tr = ui.global::<Tr>();
-    match proc.zip(sys::details(pid, start)) {
-        Some((p, d)) => ui.set_prop_data(prop_data(&tr, &p, &d)),
-        None => {
-            let mut data = ui.get_prop_data();
-            data.state = tr.invoke_state_exited();
-            ui.set_prop_data(data);
-        }
+    match proc {
+        Some(p) => read_details(ui, p, false),
+        None => show_exited(ui),
     }
 }
 
@@ -1311,7 +1373,7 @@ fn main() {
     ui.set_group_apps(group_apps);
     ui.set_tree(tree);
     if host_failed {
-        ui.set_status(ui.global::<Tr>().invoke_status_sandboxed());
+        ui.set_sandboxed(true);
     }
 
     let (tx, rx) = mpsc::channel::<Cmd>();
@@ -1688,6 +1750,50 @@ mod tests {
         };
         assert_eq!(compare((0, true), &group, &plain), Ordering::Less);
         assert_eq!(compare((0, false), &group, &plain), Ordering::Greater);
+    }
+
+    #[test]
+    fn an_action_only_hits_the_process_it_named() {
+        let (shown, moved) = ("firefox (10)", "systemd (1000)");
+        for sig in [Signal::Term, Signal::Kill] {
+            assert!(was_named(Action::Signal(sig), shown, moved, shown));
+            // The selection moved while the dialog was open; a stale menu label must not let it through.
+            assert!(!was_named(Action::Signal(sig), shown, moved, moved));
+        }
+        for action in [
+            Action::Signal(Signal::Stop),
+            Action::Signal(Signal::Cont),
+            Action::Nice(5),
+        ] {
+            assert!(was_named(action, moved, shown, shown));
+            assert!(!was_named(action, moved, shown, moved));
+        }
+    }
+
+    /// A new `@tr` string with no entry in `dev/gen_po.py` would silently show in English.
+    #[test]
+    fn every_ui_string_has_a_translation() {
+        let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let po = std::fs::read_to_string(dir.join("translations/pt_BR/LC_MESSAGES/fastprocman.po")).unwrap();
+        let mut found = 0;
+        for file in std::fs::read_dir(dir.join("ui")).unwrap().flatten() {
+            let mut context = String::new();
+            for line in std::fs::read_to_string(file.path()).unwrap_or_default().lines() {
+                // Slint's gettext context is the component (or global) the string sits in.
+                let decl = line.strip_prefix("export ").unwrap_or(line);
+                if let Some(rest) = decl.strip_prefix("component ").or_else(|| decl.strip_prefix("global ")) {
+                    context = rest.split([' ', '{']).next().unwrap().to_string();
+                }
+                for part in line.split("@tr(\"").skip(1) {
+                    let end = part.match_indices('"').find(|(i, _)| !part[..*i].ends_with('\\'));
+                    let id = &part[..end.unwrap().0];
+                    let entry = format!("msgctxt \"{context}\"\nmsgid \"{id}\"\n");
+                    assert!(po.contains(&entry), "no translation for {context}: {id}");
+                    found += 1;
+                }
+            }
+        }
+        assert!(found > 100, "the scan stopped finding strings: {found}");
     }
 
     #[test]

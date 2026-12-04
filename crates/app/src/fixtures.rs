@@ -126,13 +126,18 @@ fn stats(i: usize, mode: usize) -> SysStats {
                     busy: (50.0 + 40.0 * t.sin()) as f32,
                     enc: Some((20.0 + 15.0 * (t * 1.3).cos()) as f32),
                     dec: Some(if i % 12 < 6 { 35.0 } else { 0.0 }),
+                    video_both: false,
                     mem_used: 1_500_000_000 + 10_000_000 * i as u64,
                     mem_total: 12_878_610_432,
                 },
-                // An integrated card: load only, no video memory.
+                // An integrated Intel card: one video figure, and memory out of the machine's.
                 GpuStats {
                     name: "GPU 1".into(),
                     busy: (25.0 + 20.0 * (t * 0.7).cos()) as f32,
+                    enc: Some((12.0 + 6.0 * (t * 1.1).sin()) as f32),
+                    video_both: true,
+                    mem_used: 1_900_000_000,
+                    mem_total: 16_384_000_000,
                     ..Default::default()
                 },
             ]

@@ -48,6 +48,10 @@ msgid "Its name differs from its program file. Common for browsers and Electron 
 msgstr "O nome é diferente do arquivo do programa. Comum em navegadores e apps Electron."
 
 msgctxt "Tr"
+msgid "."
+msgstr ","
+
+msgctxt "Tr"
 msgid "{} B"
 msgstr "{} B"
 
@@ -132,8 +136,8 @@ msgid "Some were quit; the rest need the password"
 msgstr "Alguns foram encerrados; os demais exigem a senha"
 
 msgctxt "Tr"
-msgid "PID 1 and FastProcMan itself cannot be quit"
-msgstr "O PID 1 e o próprio FastProcMan não podem ser fechados"
+msgid "That cannot be done to PID 1 or to FastProcMan itself"
+msgstr "Isso não pode ser feito com o PID 1 nem com o próprio FastProcMan"
 
 msgctxt "Tr"
 msgid "Failed: {}"
@@ -184,8 +188,8 @@ msgid "Collapse all"
 msgstr "Recolher tudo"
 
 msgctxt "Main"
-msgid "Quit…"
-msgstr "Fechar…"
+msgid "Quit process…"
+msgstr "Fechar processo…"
 
 msgctxt "ProcessesPage"
 msgid "Quit…"
@@ -234,6 +238,10 @@ msgstr "Propriedades"
 msgctxt "ProcessesPage"
 msgid "No matching processes"
 msgstr "Nenhum processo encontrado"
+
+msgctxt "ProcessesPage"
+msgid "No suspicious processes"
+msgstr "Nenhum processo suspeito"
 
 msgctxt "ProcessesPage"
 msgid "No processes"
@@ -475,6 +483,10 @@ msgctxt "Tr"
 msgid "Video decode"
 msgstr "Decodificação de vídeo"
 
+msgctxt "Tr"
+msgid "Video encode/decode"
+msgstr "Codificação/decodificação de vídeo"
+
 msgctxt "Main"
 msgid "Processes"
 msgstr "Processos"
@@ -507,7 +519,7 @@ msgctxt "AboutCard"
 msgid "Close"
 msgstr "Fechar"
 
-msgctxt "ProcessesPage"
+msgctxt "Main"
 msgid "Preferences"
 msgstr "Preferências"
 
@@ -680,8 +692,8 @@ msgid "Startup"
 msgstr "Início"
 
 msgctxt "ServicesPage"
-msgid "Filter by service name (Ctrl+F)"
-msgstr "Filtrar por nome do serviço (Ctrl+F)"
+msgid "Filter (Ctrl+F)"
+msgstr "Filtrar (Ctrl+F)"
 
 msgctxt "ServicesPage"
 msgid "All"
@@ -722,6 +734,10 @@ msgstr "Desativados"
 msgctxt "ServicesPage"
 msgid "No matching services"
 msgstr "Nenhum serviço encontrado"
+
+msgctxt "ServicesPage"
+msgid "No failed services"
+msgstr "Nenhum serviço com falha"
 
 msgctxt "ServicesPage"
 msgid "Press Esc to clear the filter"

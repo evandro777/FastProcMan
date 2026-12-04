@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     ffi::{CStr, c_char, c_int, c_uint, c_void},
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     time::Instant,
 };
 
@@ -17,6 +17,8 @@ pub struct GpuStats {
     /// Video encoder and decoder load, 0..100; `None` when the driver does not report it (AMD).
     pub enc: Option<f32>,
     pub dec: Option<f32>,
+    /// `enc` is encoding and decoding together (Intel counts one video engine for both).
+    pub video_both: bool,
     /// Bytes.
     pub mem_used: u64,
     pub mem_total: u64,
@@ -123,6 +125,7 @@ impl Nvml {
                         busy: if ok_u { u.gpu as f32 } else { 0.0 },
                         enc: ok_e.then_some(e as f32),
                         dec: ok_d.then_some(dc as f32),
+                        video_both: false,
                         mem_used: m.used,
                         mem_total: m.total,
                     }
@@ -183,6 +186,8 @@ impl Reader {
 type Key = (String, u64, String);
 /// Engine time used so far: ns (i915) or cycles (xe), and xe's `drm-total-cycles` for the same class.
 type Count = (u64, Option<u64>);
+/// The "engine class" under which a client's memory (bytes) travels with its engine times.
+const MEMORY: &str = "memory";
 
 /// Intel cards: no load file in sysfs, so the load is the sum, over every DRM client we are allowed to see, of the
 /// engine time it has used since the last tick. `intel_gpu_top` reads the same thing through perf, which needs root.
@@ -192,7 +197,14 @@ struct Intel {
     cards: Vec<(u32, String)>,
     prev: HashMap<Key, Count>,
     at: Option<Instant>,
+    /// `/proc/<pid>` folders that had a DRM file at the last full search, and readings left until the next one.
+    users: Vec<PathBuf>,
+    until_search: u8,
 }
+
+/// Looking through every open file of every process costs tens of ms (7,600 files took 31 ms in a Python copy), so
+/// only every this many readings. A program that starts using the GPU shows up that much later.
+const SEARCH_EVERY: u8 = 5;
 
 impl Intel {
     fn new(drm: &Path) -> Intel {
@@ -213,6 +225,8 @@ impl Intel {
             cards,
             prev: HashMap::new(),
             at: None,
+            users: Vec::new(),
+            until_search: 0,
         }
     }
 
@@ -227,15 +241,42 @@ impl Intel {
 
     /// `wall` is the nanoseconds since the previous reading; 0 on the first one, which therefore reads 0 load.
     fn step(&mut self, proc: &Path, wall: u64) -> Vec<GpuStats> {
-        let cur = scan(proc);
+        let dirs = if self.until_search == 0 {
+            self.until_search = SEARCH_EVERY;
+            processes(proc)
+        } else {
+            std::mem::take(&mut self.users)
+        };
+        self.until_search -= 1;
+        let (cur, users) = scan(dirs);
+        self.users = users;
+        // An integrated card allocates from the machine's memory, so that is what its use is "of".
+        let ram_kb = fs::read_to_string(proc.join("meminfo"))
+            .ok()
+            .and_then(|t| {
+                t.lines().find_map(|l| {
+                    l.strip_prefix("MemTotal:")?
+                        .split_whitespace()
+                        .next()?
+                        .parse::<u64>()
+                        .ok()
+                })
+            })
+            .unwrap_or(0);
         let out = self
             .cards
             .iter()
             .map(|(idx, pdev)| {
+                // Summed over clients, like `nvtop`: a buffer two programs share counts twice.
+                let mem: Vec<u64> = cur
+                    .iter()
+                    .filter(|(k, _)| k.0 == *pdev && k.2 == MEMORY)
+                    .map(|(_, c)| c.0)
+                    .collect();
                 // Per engine class: (time used by all clients, time available). A client first seen this tick has no
                 // previous count and adds nothing, like a new network adapter.
                 let mut classes: HashMap<&str, (u64, u64)> = HashMap::new();
-                for (k, (v, total)) in cur.iter().filter(|(k, _)| k.0 == *pdev) {
+                for (k, (v, total)) in cur.iter().filter(|(k, _)| k.0 == *pdev && k.2 != MEMORY) {
                     let Some((pv, ptotal)) = self.prev.get(k) else { continue };
                     let c = classes.entry(&k.2).or_default();
                     c.0 += v.saturating_sub(*pv);
@@ -245,14 +286,23 @@ impl Intel {
                     };
                     c.1 = c.1.max(avail);
                 }
-                // The busiest class stands for the card (render is what a desktop uses; video would be one more).
-                let busy = classes
-                    .values()
-                    .filter(|c| c.1 > 0)
-                    .map(|c| c.0 as f64 / c.1 as f64 * 100.0);
+                // The busiest of the named classes (i915 and xe spell them differently). Copy and video-enhance are
+                // in neither figure. Two video engines are not averaged, matching `nvtop`.
+                let busiest = |names: &[&str]| {
+                    classes
+                        .iter()
+                        .filter(|(name, c)| names.contains(name) && c.1 > 0)
+                        .map(|(_, c)| c.0 as f64 / c.1 as f64 * 100.0)
+                        .fold(0.0, f64::max)
+                        .min(100.0) as f32
+                };
                 GpuStats {
                     name: format!("GPU {idx}"),
-                    busy: busy.fold(0.0, f64::max).min(100.0) as f32,
+                    busy: busiest(&["render", "compute", "rcs", "ccs"]),
+                    enc: Some(busiest(&["video", "vcs"])),
+                    video_both: true,
+                    mem_used: mem.iter().sum(),
+                    mem_total: if mem.is_empty() { 0 } else { ram_kb * 1024 },
                     ..Default::default()
                 }
             })
@@ -262,23 +312,33 @@ impl Intel {
     }
 }
 
-/// Every DRM client of every process we can read. A client shared by dup'd or inherited fds has one key, so it is
+fn processes(proc: &Path) -> Vec<PathBuf> {
+    fs::read_dir(proc)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter(|p| {
+            p.file_name()
+                .to_str()
+                .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
+        })
+        .map(|p| p.path())
+        .collect()
+}
+
+/// Every DRM client of the processes in `dirs` we can read, and which of those had a DRM file. A client shared by dup'd or inherited fds has one key, so it is
 /// counted once. shortcut: other users' processes are unreadable and missing from the load; a root helper would fix it.
-fn scan(proc: &Path) -> HashMap<Key, Count> {
+fn scan(dirs: Vec<PathBuf>) -> (HashMap<Key, Count>, Vec<PathBuf>) {
     let mut out = HashMap::new();
-    for p in fs::read_dir(proc).into_iter().flatten().flatten() {
-        if !p
-            .file_name()
-            .to_str()
-            .is_some_and(|n| n.bytes().all(|b| b.is_ascii_digit()))
-        {
-            continue;
-        }
-        for fd in fs::read_dir(p.path().join("fd")).into_iter().flatten().flatten() {
+    let mut users = Vec::new();
+    for dir in dirs {
+        let mut uses_drm = false;
+        for fd in fs::read_dir(dir.join("fd")).into_iter().flatten().flatten() {
             if !fs::read_link(fd.path()).is_ok_and(|l| l.starts_with("/dev/dri/")) {
                 continue;
             }
-            let Ok(text) = fs::read_to_string(p.path().join("fdinfo").join(fd.file_name())) else {
+            uses_drm = true;
+            let Ok(text) = fs::read_to_string(dir.join("fdinfo").join(fd.file_name())) else {
                 continue;
             };
             if let Some((pdev, client, classes)) = parse_fdinfo(&text) {
@@ -287,14 +347,19 @@ fn scan(proc: &Path) -> HashMap<Key, Count> {
                 }
             }
         }
+        if uses_drm {
+            users.push(dir);
+        }
     }
-    out
+    (out, users)
 }
 
 /// i915: `drm-engine-<class>: <ns> ns`. xe: `drm-cycles-<class>: <n>` with `drm-total-cycles-<class>: <n>`.
-/// `drm-engine-capacity-<class>` is a count of engines, not a time.
+/// `drm-engine-capacity-<class>` is a count of engines, not a time. `drm-total-<region>` is memory, returned as the
+/// class `MEMORY`; not for a card with its own video memory, whose size we cannot read.
 fn parse_fdinfo(text: &str) -> Option<(String, u64, BTreeMap<String, Count>)> {
     let (mut pdev, mut client, mut classes) = (None, None, BTreeMap::<String, Count>::new());
+    let (mut memory, mut discrete) = (None::<u64>, false);
     for (k, v) in text.lines().filter_map(|l| l.split_once(':')) {
         let n = || v.split_whitespace().next()?.parse::<u64>().ok();
         match k {
@@ -307,9 +372,24 @@ fn parse_fdinfo(text: &str) -> Option<(String, u64, BTreeMap<String, Count>)> {
                     && !c.starts_with("capacity-")
                 {
                     classes.entry(c.into()).or_default().0 = n()?;
+                } else if let Some(region) = k.strip_prefix("drm-total-") {
+                    if region.starts_with("vram") || region.starts_with("local") {
+                        discrete = true;
+                    } else if !region.starts_with("stolen") {
+                        let unit = match v.split_whitespace().nth(1) {
+                            Some("KiB") => 1 << 10,
+                            Some("MiB") => 1 << 20,
+                            Some("GiB") => 1 << 30,
+                            _ => 1,
+                        };
+                        *memory.get_or_insert(0) += n().unwrap_or(0) * unit;
+                    }
                 }
             }
         }
+    }
+    if let Some(bytes) = memory.filter(|_| !discrete) {
+        classes.insert(MEMORY.into(), (bytes, None));
     }
     Some((pdev?, client?, classes))
 }
@@ -372,6 +452,7 @@ fn read_amd(drm: &Path, last: &[GpuStats]) -> Vec<GpuStats> {
                 busy: num(dev.join("gpu_busy_percent"))? as f32,
                 enc: None,
                 dec: None,
+                video_both: false,
                 mem_used: num(dev.join("mem_info_vram_used")).unwrap_or(0),
                 mem_total: num(dev.join("mem_info_vram_total")).unwrap_or(0),
             })
@@ -406,6 +487,7 @@ mod tests {
             busy: 42.0,
             enc: None,
             dec: None,
+            video_both: false,
             mem_used: 100,
             mem_total: 400,
         };
@@ -467,10 +549,29 @@ mod tests {
         assert_eq!(intel.step(&proc, 0)[0].busy, 0.0); // first reading: nothing to subtract yet
         write(1_000 + 250_000_000);
         let got = intel.step(&proc, 1_000_000_000);
+        // A process that appears between full searches is found at the next one, not before.
+        fs::create_dir_all(proc.join("11/fd")).unwrap();
+        symlink("/dev/dri/renderD128", proc.join("11/fd/3")).unwrap();
+        for _ in 2..SEARCH_EVERY {
+            intel.step(&proc, 1_000_000_000);
+        }
+        assert_eq!(intel.users, vec![proc.join("10")]);
+        intel.step(&proc, 1_000_000_000);
+        assert_eq!(intel.users.len(), 2);
         let _ = fs::remove_dir_all(&root);
         assert_eq!(got[0].name, "GPU 0");
         assert_eq!(got[0].busy, 25.0);
-        assert_eq!(got[0].mem_total, 0);
+        assert_eq!((got[0].enc, got[0].mem_total), (Some(0.0), 0)); // no video time, no memory lines
+    }
+
+    #[test]
+    fn fdinfo_memory_is_the_shared_ram_of_an_integrated_card() {
+        let head = "drm-pdev: 0000:00:02.0\ndrm-client-id: 3\n";
+        let t = format!("{head}drm-total-system0: 19 KiB\ndrm-total-stolen-system0: 5 KiB\ndrm-total-gtt: 1 MiB\n");
+        assert_eq!(parse_fdinfo(&t).unwrap().2[MEMORY], (19 * 1024 + (1 << 20), None));
+        // Its own video memory: no size to compare with, so nothing is shown.
+        let t = format!("{head}drm-total-system0: 19 KiB\ndrm-total-local0: 4 KiB\n");
+        assert!(!parse_fdinfo(&t).unwrap().2.contains_key(MEMORY));
     }
 
     #[test]
@@ -485,6 +586,9 @@ mod tests {
     #[test]
     #[ignore]
     fn live_nvml() {
-        println!("{:#?}", Reader::new().read());
+        let mut r = Reader::new();
+        r.read();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        println!("{:#?}", r.read());
     }
 }

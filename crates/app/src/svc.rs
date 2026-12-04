@@ -1,5 +1,5 @@
 //! The Services tab: filtering, sorting and selection of the unit list, and start/stop/restart.
-use crate::{APP, Cmd, Main, Poll, ServiceRow, State, Tr, fixtures, size};
+use crate::{APP, Cmd, Main, Poll, ServiceRow, State, Tr, fixtures, localized, size};
 use fastprocman_core::{
     services::{self, Service, Status},
     sys::KillError,
@@ -114,7 +114,7 @@ fn view(s: &mut State, tr: &Tr) -> View {
                 },
                 user: v.user.as_str().into(),
                 cpu: if has_process {
-                    format!("{:.1}", s.cpu_shown(v.cpu_pct)).into()
+                    localized(tr, format!("{:.1}", s.cpu_shown(v.cpu_pct)))
                 } else {
                     SharedString::new()
                 },
@@ -173,6 +173,7 @@ pub fn refresh(ui: &Main) {
 }
 
 pub fn on_services(ui: &Main, list: Vec<Service>) {
+    ui.set_services_listed(!list.is_empty());
     APP.with_borrow_mut(|s| s.svc.list = list);
     refresh(ui);
 }

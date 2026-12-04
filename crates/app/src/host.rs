@@ -71,7 +71,13 @@ pub fn run() -> Outcome {
     // `starts_with` also takes the `.Devel` build.
     let id = std::env::var("FLATPAK_ID").unwrap_or_default();
     let ours = id.starts_with(APP_ID);
-    if !ours || std::env::var_os(MARKER).is_some() {
+    if !ours {
+        return Outcome::NotNeeded;
+    }
+    if std::env::var_os(MARKER).is_some() {
+        // Started through the runtime's loader, the process is listed as `ld-linux-x86-64` and its cost looks like
+        // someone else's. Done here, on the main thread, before others start and inherit the name.
+        let _ = fs::write("/proc/self/comm", "fastprocman");
         return Outcome::NotNeeded;
     }
     let Ok(info) = fs::read_to_string("/.flatpak-info") else {
@@ -84,7 +90,7 @@ pub fn run() -> Outcome {
     };
     let started = Instant::now();
     match Command::new("flatpak-spawn").args(&args).status() {
-        Ok(status) if status.success() || started.elapsed() > STARTUP => Outcome::Exited(status.code().unwrap_or(0)),
+        Ok(status) if status.success() || started.elapsed() > STARTUP => Outcome::Exited(status.code().unwrap_or(1)),
         Ok(status) => {
             eprintln!("the host copy exited with {status} right after starting: running in the sandbox instead");
             Outcome::Failed

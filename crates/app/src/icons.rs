@@ -271,7 +271,10 @@ impl Index {
             .as_deref()
             .filter(|e| e.starts_with("/tmp/.mount_"))
             .and_then(|e| appimage_from_environ(&fs::read(format!("/proc/{}/environ", r.pid)).ok()?, e));
-        Self::names_from(r, flatpak.or(appimage))
+        // A Flatpak app's helper running on the host (`flatpak-spawn --host`) has no sandbox to ask, but its path says
+        // whose it is, so it joins that app's group and its totals.
+        let helper = r.exe.as_deref().and_then(flatpak_app_of).map(str::to_string);
+        Self::names_from(r, flatpak.or(appimage).or(helper))
     }
 
     fn names_from(r: &Request, lead: Option<String>) -> Vec<String> {
@@ -332,6 +335,12 @@ fn size_rank(dir: &str) -> usize {
 fn flatpak_id(pid: u32) -> Option<String> {
     let text = fs::read_to_string(format!("/proc/{pid}/root/.flatpak-info")).ok()?;
     text.lines().find_map(|l| l.strip_prefix("name=")).map(str::to_string)
+}
+
+/// The app id in a program path of an installed Flatpak: `.../flatpak/app/<id>/...` (system or user installation).
+fn flatpak_app_of(exe: &str) -> Option<&str> {
+    let (id, _) = exe.split_once("/flatpak/app/")?.1.split_once('/')?;
+    Some(id)
 }
 
 /// The `.appimage` file an AppImage process came from: `APPIMAGE` in its environment, trusted only when the exe is
@@ -463,6 +472,15 @@ mod tests {
                 bare: Some("/opt/Foo/Foo-Bin".into()),
             }
         );
+    }
+
+    #[test]
+    fn a_flatpak_helper_on_the_host_belongs_to_the_app_in_its_path() {
+        let exe = "/var/lib/flatpak/app/io.missioncenter.MissionCenter/x86_64/stable/ab/files/bin/magpie";
+        assert_eq!(flatpak_app_of(exe), Some("io.missioncenter.MissionCenter"));
+        let user = "/home/u/.local/share/flatpak/app/org.x.Y/current/active/files/bin/z";
+        assert_eq!(flatpak_app_of(user), Some("org.x.Y"));
+        assert_eq!(flatpak_app_of("/usr/bin/flatpak"), None);
     }
 
     #[test]
