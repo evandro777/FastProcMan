@@ -68,6 +68,9 @@ export global Tr {
     public pure function status-exited() -> string { return @tr("The process has already exited"); }
     public pure function status-cancelled() -> string { return @tr("Cancelled"); }
     public pure function status-partial() -> string { return @tr("Some were quit; the rest need the password"); }
+    public pure function status-priority-partial() -> string {
+        return @tr("Only part of the program changed priority; the rest needs the password");
+    }
     public pure function status-refused() -> string {
         return @tr("That cannot be done to PID 1 or to FastProcMan itself");
     }
@@ -1201,6 +1204,8 @@ component ServicesPage inherits Rectangle {
     in property <[ServiceRow]> rows;
     // A list with services in it has arrived (an empty one may mean systemctl did not answer).
     in property <bool> listed;
+    // False until the first answer (or failure) arrives.
+    in property <bool> ready;
     in-out property <int> selected-row: -1;
     in-out property <string> filter;
     in-out property <int> status-index: 0;
@@ -1364,7 +1369,9 @@ component ServicesPage inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 // 2 is the Failed segment: finding none there is good news, not a failed search.
-                text: root.filter == "" && root.status-index == 2 && root.startup-index == 0 && root.listed ? @tr("No failed services")
+                text: !root.ready ? @tr("Collecting…")
+                    : root.filter == "" && !root.listed ? @tr("No services")
+                    : root.filter == "" && root.status-index == 2 && root.startup-index == 0 ? @tr("No failed services")
                     : root.filter == "" ? @tr("No matching services")
                     :@tr("No matching services") + "\n" + @tr("Press Esc to clear the filter");
                 horizontal-alignment: center;
@@ -1767,6 +1774,7 @@ export component Main inherits Window {
     in property <[GraphData]> graphs;
     in property <[ServiceRow]> services;
     in property <bool> services-listed;
+    in property <bool> services-ready;
     in-out property <int> svc-selected-row: -1;
     in-out property <string> svc-filter;
     in property <string> svc-selected-label;
@@ -2101,6 +2109,7 @@ export component Main inherits Window {
                         visible: root.page == 2;
                         rows: root.services;
                         listed: root.services-listed;
+                        ready: root.services-ready;
                         selected-row <=> root.svc-selected-row;
                         filter <=> root.svc-filter;
                         filter-changed(t) => { root.svc-filter-changed(t); }

@@ -237,6 +237,100 @@ pub struct Sampler {
     gpu: Option<crate::gpu::Reader>,
     prev_at: Instant,
     users: HashMap<u32, String>,
+    /// Where Flatpak runtimes live (see `is_runtime_loader`).
+    runtimes: Runtimes,
+    /// By `(pid, start)`: what reading a command line said, so it is read once per program (see `identify`).
+    idents: HashMap<(u32, u64), Ident>,
+}
+
+/// The system's and the user's runtime folders, resolved as `/proc/<pid>/exe` is (people move `/var/lib/flatpak`,
+/// and Silverblue's `/home` is a link). `user` is empty without `HOME`.
+struct Runtimes {
+    system: String,
+    user: String,
+}
+
+impl Runtimes {
+    fn find() -> Self {
+        let real = |p: String| fs::canonicalize(&p).map_or(p, |r| r.to_string_lossy().into_owned());
+        let user = std::env::var("HOME").ok().filter(|h| !h.is_empty()).map(|h| {
+            // The home folder first, so a runtime folder that does not exist yet still resolves.
+            real(format!("{}/.local/share/flatpak/runtime", real(h)))
+        });
+        Runtimes {
+            system: real("/var/lib/flatpak/runtime".into()),
+            user: user.unwrap_or_default(),
+        }
+    }
+}
+
+/// A name and program path read from a command line, and what they were read for. `args_at` is the address of the
+/// arguments (`stat` field 48): an `exec` normally moves it even when `exe` and `comm` stay, so a re-launched loader
+/// is read again. The warning itself is never kept.
+// shortcut: with ASLR off (`setarch -R`) the address can survive an `exec`; read every tick if that matters.
+struct Ident {
+    exe: String,
+    comm: String,
+    args_at: u64,
+    name: String,
+    program: String,
+}
+
+/// The name and program a process is listed and judged as. Only two kinds need the command line: a Flatpak helper
+/// under the runtime's loader (it is the program it loads), and a script whose name the kernel cut to 15 bytes (its
+/// program path only says which interpreter it is). `cmdline` can block on a process stuck swapping, so its answer is
+/// kept in `now` and reused from `before`. `args_at` 0 (unreadable) is never reused.
+#[allow(clippy::too_many_arguments)]
+fn identify(
+    before: &mut HashMap<(u32, u64), Ident>,
+    now: &mut HashMap<(u32, u64), Ident>,
+    key: (u32, u64),
+    comm: String,
+    exe: Option<String>,
+    args_at: u64,
+    runtimes: &Runtimes,
+    cmdline: impl FnOnce() -> Option<Vec<u8>>,
+) -> (String, Option<String>) {
+    let Some(exe) = exe else { return (comm, None) };
+    let loader = is_runtime_loader(&exe, runtimes);
+    if !loader && !(comm.len() == 15 && is_interpreter(&exe)) {
+        return (comm, Some(exe));
+    }
+    if let Some(known) = before.remove(&key)
+        && args_at != 0
+        && (known.args_at, &known.exe, &known.comm) == (args_at, &exe, &comm)
+    {
+        let found = (known.name.clone(), Some(known.program.clone()));
+        now.insert(key, known);
+        return found;
+    }
+    // An empty or unreadable command line is asked again next time.
+    let Some(line) = cmdline().filter(|l| !l.is_empty()) else {
+        return (comm, Some(exe));
+    };
+    let (mut name, mut program) = (comm.clone(), exe.clone());
+    if loader && let Some(loaded) = loaded_program(&line) {
+        if name.starts_with("ld-linux") {
+            name = loaded.rsplit('/').next().unwrap_or_default().to_string();
+        }
+        program = loaded;
+    }
+    // Two scripts (`cinnamon-settings`, `cinnamon-settings-users`) must not end up with one name.
+    if name.len() == 15
+        && is_interpreter(&program)
+        && let Some(full) = script_of(&line, &name)
+    {
+        name = full;
+    }
+    let ident = Ident {
+        exe,
+        comm,
+        args_at,
+        name: name.clone(),
+        program: program.clone(),
+    };
+    now.insert(key, ident);
+    (name, Some(program))
 }
 
 impl Default for Sampler {
@@ -257,6 +351,8 @@ impl Sampler {
             gpu: None,
             prev_at: Instant::now(),
             users: parse_passwd(&read("/etc/passwd")),
+            runtimes: Runtimes::find(),
+            idents: HashMap::new(),
         };
         s.sample();
         s.gpu = Some(crate::gpu::Reader::new());
@@ -288,6 +384,7 @@ impl Sampler {
 
         let mut procs = Vec::with_capacity(self.prev_ticks.len());
         let mut ticks = HashMap::with_capacity(self.prev_ticks.len());
+        let mut idents = HashMap::with_capacity(self.idents.len());
         for entry in fs::read_dir("/proc").into_iter().flatten().flatten() {
             let Some(pid) = entry.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else {
                 continue;
@@ -312,26 +409,17 @@ impl Sampler {
             let exe = fs::read_link(format!("{dir}/exe"))
                 .ok()
                 .map(|p| p.to_string_lossy().into_owned());
-            // A Flatpak helper on the host may run under the runtime's loader: it is the program it loads, not the loader.
-            let (name, exe) = match exe
-                .as_deref()
-                .filter(|e| is_runtime_loader(e))
-                .and_then(|_| loaded_program(&fs::read(format!("{dir}/cmdline")).ok()?))
-            {
-                Some(program) if name.starts_with("ld-linux") => {
-                    let base = program.rsplit('/').next().unwrap_or_default().to_string();
-                    (base, Some(program))
-                }
-                Some(program) => (name, Some(program)),
-                None => (name, exe),
-            };
-            // The kernel cuts a name to 15 bytes, and a script's program path only says which interpreter it is: two
-            // scripts (`cinnamon-settings`, `cinnamon-settings-users`) must not end up with one name.
-            let name = exe
-                .as_deref()
-                .filter(|e| name.len() == 15 && is_interpreter(e))
-                .and_then(|_| script_of(&fs::read(format!("{dir}/cmdline")).ok()?, &name))
-                .unwrap_or(name);
+            let args_at = fields.get(45).and_then(|f| f.parse().ok()).unwrap_or(0);
+            let (name, exe) = identify(
+                &mut self.idents,
+                &mut idents,
+                (pid, start),
+                name,
+                exe,
+                args_at,
+                &self.runtimes,
+                || fs::read(format!("{dir}/cmdline")).ok(),
+            );
             let warn = suspicious(&name, exe.as_deref());
             let cpu_pct = self
                 .prev_ticks
@@ -357,6 +445,7 @@ impl Sampler {
             });
         }
         self.prev_ticks = ticks;
+        self.idents = idents;
 
         let (mem_total_kb, avail, swap_total_kb, swap_free) = parse_meminfo(&read("/proc/meminfo"));
         // Only physical devices: loop, zram, dm-*, md*, bridges, veth and VPNs would double-count traffic.
@@ -517,7 +606,7 @@ fn parse_cpu(text: &str) -> ((u64, u64), Vec<(u64, u64)>) {
 }
 
 /// `(MemTotal, MemAvailable, SwapTotal, SwapFree)` in kB.
-fn parse_meminfo(text: &str) -> (u64, u64, u64, u64) {
+pub(crate) fn parse_meminfo(text: &str) -> (u64, u64, u64, u64) {
     let get = |key: &str| {
         text.lines()
             .find_map(|l| l.strip_prefix(key))
@@ -642,10 +731,18 @@ fn script_of(cmdline: &[u8], name: &str) -> Option<String> {
         .map(|a| String::from_utf8_lossy(a).trim_end().to_string())
 }
 
-/// The dynamic loader of a Flatpak runtime, run as a program.
-fn is_runtime_loader(exe: &str) -> bool {
-    let exe = exe.strip_suffix(" (deleted)").unwrap_or(exe);
-    exe.contains("/flatpak/runtime/") && exe.rsplit('/').next().is_some_and(|base| base.starts_with("ld-linux"))
+/// The dynamic loader of an installed Flatpak runtime, run as a program. Only the real installation folders: this
+/// decides whether a command-line argument replaces the program, so a copy in `/tmp/flatpak/runtime/` must not count.
+/// A deleted loader counts only in the root-owned one (a runtime update); in the user's it stays flagged.
+// shortcut: custom installations (`/etc/flatpak/installations.d`) show as the loader; add them if anyone has one.
+fn is_runtime_loader(exe: &str, runtimes: &Runtimes) -> bool {
+    let (path, deleted) = match exe.strip_suffix(" (deleted)") {
+        Some(p) => (p, true),
+        None => (exe, false),
+    };
+    let under = |dir: &str| !dir.is_empty() && path.strip_prefix(dir).is_some_and(|rest| rest.starts_with('/'));
+    (under(&runtimes.system) || !deleted && under(&runtimes.user))
+        && path.rsplit('/').next().is_some_and(|base| base.starts_with("ld-linux"))
 }
 
 /// The program a loader's command line runs, only if it belongs to a Flatpak app: `ld.so [--library-path DIRS] PROG`.
@@ -680,7 +777,9 @@ fn suspicious_in(name: &str, exe: Option<&str>, is_mount: impl Fn(&str) -> bool)
         return Some(Reason::TempDir);
     }
     let base = path.rsplit('/').next().unwrap_or(path);
-    let wrapper = matches!(base, "sh" | "bash" | "dash" | "zsh" | "perl" | "ruby" | "node" | "java")
+    // `is_interpreter` plus the runtimes whose scripts keep their own icon key.
+    let wrapper = is_interpreter(path)
+        || matches!(base, "zsh" | "node" | "java")
         || base.starts_with("python")
         || base.starts_with("wine");
     // comm is cut at 15 chars, so a prefix match is a match.
@@ -890,11 +989,40 @@ pub fn renice(pid: u32, start: u64, nice: i32) -> Result<(), KillError> {
     if !same_process(pid, start) {
         return Err(KillError::Exited);
     }
-    let nice = nice.clamp(-20, 19);
-    run_with_pkexec(
-        "/usr/bin/renice",
-        &["-n".into(), nice.to_string(), "-p".into(), pid.to_string()],
-    )
+    // On Linux the nice value belongs to a thread, so every thread is named.
+    // shortcut: a thread started after this listing by a not-yet-changed one keeps the old value; apply again.
+    let before = thread_nices(pid);
+    if before.is_empty() {
+        return Err(KillError::Exited);
+    }
+    let mut args = vec!["-n".to_string(), nice.clamp(-20, 19).to_string(), "-p".into()];
+    args.extend(before.keys().cloned());
+    match run_with_pkexec("/usr/bin/renice", &args) {
+        // A thread that ended since the listing is not the process ending.
+        Err(KillError::Exited) if same_process(pid, start) => Ok(()),
+        // Threads that needed no password were already changed when the dialog was dismissed.
+        Err(KillError::Cancelled) if any_changed(&before, &thread_nices(pid)) => Err(KillError::Partial),
+        r => r,
+    }
+}
+
+/// Thread id → nice value (`stat` field 19) of every thread of `pid`.
+fn thread_nices(pid: u32) -> HashMap<String, String> {
+    fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let stat = read(&format!("{}/stat", e.path().display()));
+            let nice = split_stat(&stat)?.1.get(16)?.to_string();
+            Some((e.file_name().into_string().ok()?, nice))
+        })
+        .collect()
+}
+
+/// A thread in both readings has another value now (one that ended or started in between says nothing).
+fn any_changed(before: &HashMap<String, String>, after: &HashMap<String, String>) -> bool {
+    before.iter().any(|(t, n)| after.get(t).is_some_and(|now| now != n))
 }
 
 /// What the Properties dialog shows. `None` fields could not be read (other users' processes, kernel threads).
@@ -1162,8 +1290,28 @@ mod tests {
     #[test]
     fn a_flatpak_helper_under_the_runtime_loader_is_the_program_it_loads() {
         let ld = "/var/lib/flatpak/runtime/org.freedesktop.Platform/x86_64/26.08/abc/files/lib/ld-linux-x86-64.so.2";
-        assert!(is_runtime_loader(ld));
-        assert!(!is_runtime_loader("/usr/lib/ld-linux-x86-64.so.2"));
+        let runtimes = Runtimes {
+            system: "/var/lib/flatpak/runtime".into(),
+            user: "/home/u/.local/share/flatpak/runtime".into(),
+        };
+        let loader = |e: &str| is_runtime_loader(e, &runtimes);
+        // A moved system folder is known by where it really is.
+        let moved = Runtimes {
+            system: "/data/flatpak/runtime".into(),
+            user: String::new(),
+        };
+        assert!(is_runtime_loader(
+            "/data/flatpak/runtime/x/ld-linux-x86-64.so.2",
+            &moved
+        ));
+        assert!(!is_runtime_loader("/ld-linux-x86-64.so.2", &moved));
+        assert!(loader(ld) && loader(&format!("{ld} (deleted)")));
+        let own = "/home/u/.local/share/flatpak/runtime/x/files/lib/ld-linux-x86-64.so.2";
+        assert!(loader(own) && !loader(&format!("{own} (deleted)")));
+        assert!(!loader("/usr/lib/ld-linux-x86-64.so.2"));
+        // A look-alike folder must not let a command line rename the program (and drop its warning).
+        assert!(!loader("/tmp/flatpak/runtime/ld-linux-x"));
+        assert!(!loader("/tmp/var/lib/flatpak/runtime/ld-linux-x"));
         let app = "/var/lib/flatpak/app/org.x.Y/x86_64/master/abc/files/bin/tool";
         let line = format!("{ld}\0--library-path\0/a:/b\0{app}\0-v\0");
         assert_eq!(loaded_program(line.as_bytes()).as_deref(), Some(app));
@@ -1365,6 +1513,17 @@ mod tests {
         // comm is cut at 15 chars
         assert_eq!(s("systemd-journal", Some("/usr/lib/systemd/systemd-journald")), None);
         assert_eq!(s("myscript.py", Some("/usr/bin/python3.12")), None);
+        assert_eq!(s("myscript", Some("/usr/bin/lua5.4")), None);
+        assert_eq!(s("mytool", Some("/usr/bin/gjs-console")), None);
+        for shell in [
+            "/usr/bin/sh",
+            "/usr/bin/bash",
+            "/usr/bin/dash",
+            "/usr/bin/perl",
+            "/usr/bin/ruby3.2",
+        ] {
+            assert_eq!(s("myscript", Some(shell)), None, "{shell}");
+        }
     }
 
     #[test]
@@ -1461,6 +1620,90 @@ mod tests {
         assert_eq!(d, [(3, 30), (4, 40), (5, 50)]);
         assert_eq!(descendants_of(&t, 9), []);
         assert_eq!(descendants_of(&t, 6), [(7, 70)]);
+    }
+
+    #[test]
+    fn a_command_line_is_read_once_until_the_process_execs() {
+        let runtimes = Runtimes {
+            system: "/var/lib/flatpak/runtime".into(),
+            user: String::new(),
+        };
+        let ld = "/var/lib/flatpak/runtime/x/ld-linux-x86-64.so.2";
+        let (mut before, mut reads) = (HashMap::new(), 0);
+        let mut tick = |args_at, program: &str| {
+            let mut now = HashMap::new();
+            let got = identify(
+                &mut before,
+                &mut now,
+                (1, 1),
+                "ld-linux-x86-64".into(),
+                Some(ld.into()),
+                args_at,
+                &runtimes,
+                || {
+                    reads += 1;
+                    Some(format!("{ld}\0{program}\0").into_bytes())
+                },
+            );
+            before = now;
+            (got.0, reads)
+        };
+        assert_eq!(tick(100, "/x/flatpak/app/a/one"), ("one".into(), 1));
+        assert_eq!(tick(100, "/x/flatpak/app/a/two"), ("one".into(), 1));
+        // Same loader and name, arguments elsewhere in memory: it ran `exec`.
+        assert_eq!(tick(200, "/x/flatpak/app/a/two"), ("two".into(), 2));
+        // Unknown address: never trusted.
+        assert_eq!(tick(0, "/x/flatpak/app/a/two"), ("two".into(), 3));
+        assert_eq!(tick(0, "/x/flatpak/app/a/two"), ("two".into(), 4));
+    }
+
+    #[test]
+    fn a_cancelled_priority_change_is_partial_only_if_a_thread_changed() {
+        let nices = |v: &[(&str, &str)]| v.iter().map(|(t, n)| (t.to_string(), n.to_string())).collect();
+        let before: HashMap<_, _> = nices(&[("1", "0"), ("2", "10")]);
+        assert!(!any_changed(&before, &nices(&[("1", "0"), ("2", "10")])));
+        assert!(!any_changed(&before, &nices(&[("1", "0"), ("3", "5")])));
+        assert!(any_changed(&before, &nices(&[("1", "0"), ("2", "5")])));
+    }
+
+    #[test]
+    fn renice_changes_every_thread() {
+        // This test binary is multi-threaded: renice a thread-owning child that is safe to change.
+        let mut child = {
+            let _g = spawn_lock();
+            Command::new("python3")
+                .args([
+                    "-c",
+                    "import threading,time\nthreading.Thread(target=time.sleep,args=(60,)).start()\ntime.sleep(60)",
+                ])
+                .spawn()
+                .unwrap()
+        };
+        let pid = child.id();
+        let tasks = || -> Vec<String> {
+            fs::read_dir(format!("/proc/{pid}/task"))
+                .unwrap()
+                .flatten()
+                .map(|e| read(&format!("{}/stat", e.path().display())))
+                .collect()
+        };
+        for _ in 0..250 {
+            if tasks().len() == 2 {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let start = parse_stat(&read(&format!("/proc/{pid}/stat"))).unwrap().2;
+        let result = renice(pid, start, 10);
+        // Field 19 (nice) is index 16 after the name.
+        let nices: Vec<String> = tasks()
+            .iter()
+            .map(|s| split_stat(s).unwrap().1[16].to_string())
+            .collect();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(result, Ok(()));
+        assert_eq!(nices, ["10", "10"]);
     }
 
     #[test]

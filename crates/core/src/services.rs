@@ -32,8 +32,8 @@ impl Service {
     }
 }
 
-/// Read-only listings run on the sampler thread: `timeout` keeps a stuck systemd or D-Bus from freezing the whole
-/// process table (it gives an empty list instead). Not used by `control`, which waits for the polkit dialog.
+/// Read-only listings run on the Services tab's listing thread: `timeout` keeps a stuck systemd or D-Bus from
+/// stopping that tab's updates for good (it gives an empty list instead). Not used by `control`, which waits for the polkit dialog.
 fn systemctl(args: &[&str]) -> String {
     Command::new("timeout")
         .args(["5", "systemctl"])

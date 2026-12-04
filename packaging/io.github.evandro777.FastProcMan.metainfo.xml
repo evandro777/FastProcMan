@@ -10,7 +10,7 @@
     </developer>
     <url type="homepage">https://github.com/evandro777/FastProcMan</url>
     <description>
-        <p>FastProcMan is a light and fast process manager. List what is running, sort by CPU or memory, filter by name, spot suspicious processes and quit or force quit one in a click. A second tab graphs CPU, memory, network and disk activity.</p>
+        <p>FastProcMan is a light and fast process manager. List what is running, sort by CPU or memory, filter by name, spot suspicious processes and quit or force quit one after a confirmation. Other tabs graph CPU, memory, network, GPU and disk activity, manage systemd services and list file systems.</p>
     </description>
     <launchable type="desktop-id">io.github.evandro777.FastProcMan.desktop</launchable>
     <content_rating type="oars-1.1"/>

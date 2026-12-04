@@ -18,6 +18,15 @@ const STARTUP: Duration = Duration::from_secs(30);
 /// The only id that may relaunch: another Flatpak's `FLATPAK_ID` can leak into an AppImage started from its terminal.
 const APP_ID: &str = "io.github.evandro777.FastProcMan";
 
+/// The name of the installed launcher, so the panel gives the window its entry and icon: `FLATPAK_ID` when it is
+/// ours (the `.Devel` build), else the release id.
+pub fn app_id() -> String {
+    std::env::var("FLATPAK_ID")
+        .ok()
+        .filter(|id| id.starts_with(APP_ID))
+        .unwrap_or_else(|| APP_ID.into())
+}
+
 pub enum Outcome {
     /// Not in a Flatpak, or already the host copy: carry on as usual.
     NotNeeded,

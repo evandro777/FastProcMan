@@ -20,7 +20,7 @@ impl Mount {
 }
 
 /// `None` when `findmnt` failed or hung (the caller keeps its last list). `timeout`: a dead network share would
-/// otherwise freeze the sampler thread for good.
+/// otherwise freeze the File systems tab's listing thread for good.
 pub fn list() -> Option<Vec<Mount>> {
     let out = Command::new("timeout")
         .args(["5", "findmnt", "--real", "-b", "-P", "-o"])

@@ -69,6 +69,54 @@ fn push(q: &mut VecDeque<f64>, v: f64) {
     q.push_back(v);
 }
 
+impl Hist {
+    /// Appends one sample to every series. Disks are matched by name, GPUs and cores by position.
+    fn record(&mut self, m: &SysStats) {
+        let pct = |used: u64, total: u64| {
+            if total == 0 {
+                0.0
+            } else {
+                used as f64 / total as f64 * 100.0
+            }
+        };
+        push(&mut self.cpu, m.cpu_pct as f64);
+        push(&mut self.mem, pct(m.mem_used_kb, m.mem_total_kb));
+        push(&mut self.swap, pct(m.swap_used_kb, m.swap_total_kb));
+        push(&mut self.rx, m.net_rx);
+        push(&mut self.tx, m.net_tx);
+        self.cores.resize_with(m.cores_pct.len(), VecDeque::new);
+        for (q, v) in self.cores.iter_mut().zip(&m.cores_pct) {
+            push(q, *v as f64);
+        }
+        let mut old = std::mem::take(&mut self.disks);
+        self.disks = m
+            .disks
+            .iter()
+            .map(|d| {
+                let mut e = old
+                    .iter()
+                    .position(|o| o.0 == d.name)
+                    .map(|i| old.swap_remove(i))
+                    .unwrap_or_else(|| (d.name.clone(), VecDeque::new(), VecDeque::new()));
+                push(&mut e.1, d.read);
+                push(&mut e.2, d.write);
+                e
+            })
+            .collect();
+        self.gpus.resize_with(m.gpus.len(), Default::default);
+        for (q, g) in self.gpus.iter_mut().zip(&m.gpus) {
+            for (series, v) in q.iter_mut().zip([
+                g.busy as f64,
+                g.enc.unwrap_or(0.0) as f64,
+                g.dec.unwrap_or(0.0) as f64,
+                pct(g.mem_used, g.mem_total),
+            ]) {
+                push(series, v);
+            }
+        }
+    }
+}
+
 struct State {
     procs: Vec<Proc>,
     sys: SysStats,
@@ -247,6 +295,14 @@ struct Shown {
     hidden_warn: Option<Reason>,
 }
 
+/// The slowdown banner and the processes whose rows are drawn amber.
+struct Banner {
+    text: SharedString,
+    danger: bool,
+    items: Vec<SharedString>,
+    risky: HashSet<(u32, u64)>,
+}
+
 /// Unit (0 B, 1 KB, 2 MB, 3 GB, 4 TB) and number text of `bytes`. The unit is picked from the value as it will be printed,
 /// so 1,047,900 bytes is "1.0 MB", not "1024 KB" (KB prints no decimals, MB one).
 fn scale(bytes: f64) -> (u8, String) {
@@ -369,10 +425,15 @@ impl State {
             .map_or(0, |(pid, _, _)| sys::count_descendants(&self.procs, *pid) as i32)
     }
 
-    /// `page` is the tab shown: the table's and the graphs' strings are built only for their own tab.
-    fn view(&mut self, tr: &Tr, page: i32) -> View {
+    /// The text filter or "Suspicious only" is on.
+    fn filtering(&self) -> bool {
+        !self.filter.trim().is_empty() || self.strong_only
+    }
+
+    /// The table's rows in order, (tree mode) every process's parent, and how many processes match the filter.
+    fn list_rows(&self) -> (Vec<Shown>, Vec<Option<usize>>, usize) {
         let needle = self.filter.trim().to_lowercase();
-        let filtering = !needle.is_empty() || self.strong_only;
+        let filtering = self.filtering();
         let matches = |p: &Proc| {
             (!self.strong_only || p.warn.is_some_and(Reason::is_strong))
                 && (needle.is_empty() || p.name.to_lowercase().contains(&needle) || p.pid.to_string().contains(&needle))
@@ -381,7 +442,7 @@ impl State {
         let cmp = move |a: &Node, b: &Node| compare(sort, a, b);
 
         // Which processes are shown, in order, and (tree mode) every process's parent, for a hidden selection.
-        let (list, parent, matching): (Vec<Shown>, Vec<Option<usize>>, usize) = if self.tree {
+        if self.tree {
             let filter = filtering.then_some(&matches as &dyn Fn(&Proc) -> bool);
             let app = |p: &Proc| {
                 self.apps
@@ -449,9 +510,11 @@ impl State {
                 .collect();
             let n = list.len();
             (list, vec![], n)
-        };
+        }
+    }
 
-        // The slowdown banner and the processes it names (their rows are drawn amber).
+    /// The slowdown banner. Also remembers the processes it names, for a click on one.
+    fn banner(&mut self, tr: &Tr) -> Banner {
         let alert = sys::pressure(
             &self.sys,
             &self.procs,
@@ -462,7 +525,7 @@ impl State {
             tr,
             self.sys.mem_total_kb.saturating_sub(self.sys.mem_used_kb) as f64 * 1024.0,
         );
-        let (alert_text, alert_danger) = match &alert {
+        let (text, danger) = match &alert {
             None => (SharedString::new(), false),
             Some(a) => (
                 match (a.kind, a.danger) {
@@ -474,7 +537,7 @@ impl State {
                 a.danger,
             ),
         };
-        let alert_items: Vec<SharedString> = alert
+        let items: Vec<SharedString> = alert
             .iter()
             .flat_map(|a| {
                 a.culprits.iter().enumerate().map(|(i, p)| {
@@ -505,70 +568,75 @@ impl State {
             )
             .collect();
         self.alert = culprits;
+        Banner {
+            text,
+            danger,
+            items,
+            risky,
+        }
+    }
 
-        let rows = (page == 0).then(|| {
-            list.iter()
-                .map(|s| {
-                    let p = &self.procs[s.idx];
-                    if let Some(name) = &s.group {
-                        // An application (or "Processes") has no PID, user or warning of its own: its totals are all
-                        // there is, and the first process lends the icon.
-                        let processes = name.is_empty();
-                        return ProcRow {
-                            icon: if processes {
-                                Default::default()
-                            } else {
-                                self.icons.get(icon_key(p)).cloned().unwrap_or_default()
-                            },
-                            depth: 0,
-                            expander: s.expander,
-                            name: if processes {
-                                tr.invoke_group_processes()
-                            } else {
-                                name.as_str().into()
-                            },
-                            pid: SharedString::new(),
-                            user: SharedString::new(),
-                            cpu: localized(tr, format!("{:.1}", self.cpu_shown(s.cpu))),
-                            memory: size(tr, s.mem_kb as f64 * 1024.0),
-                            // Only a strong warning inside the closed group, so the red flag is not lost behind it.
-                            warning: warning_text(tr, s.hidden_warn),
-                            strong: s.hidden_warn.is_some(),
-                            risky: false,
-                            group: true,
-                        };
-                    }
-                    // A collapsed row also shows a strong warning of its hidden children, unless its own is strong.
-                    let reason = if p.warn.is_some_and(Reason::is_strong) {
-                        p.warn
-                    } else {
-                        s.hidden_warn.or(p.warn)
-                    };
-                    ProcRow {
-                        icon: self.icons.get(icon_key(p)).cloned().unwrap_or_default(),
-                        depth: s.depth as i32,
-                        expander: s.expander,
-                        name: p.name.as_str().into(),
-                        pid: p.pid.to_string().into(),
-                        user: p.user.as_str().into(),
-                        cpu: localized(tr, format!("{:.1}", self.cpu_shown(s.cpu))),
-                        memory: size(tr, s.mem_kb as f64 * 1024.0),
-                        warning: warning_text(tr, reason),
-                        strong: reason.is_some_and(Reason::is_strong),
-                        risky: risky.contains(&(p.pid, p.start)),
-                        group: false,
-                    }
-                })
-                .collect()
-        });
-        let shown: Vec<(u32, u64)> = list.iter().map(|s| s.key).collect();
-        let count = tr.invoke_count(matching as i32);
+    fn row(&self, tr: &Tr, s: &Shown, risky: &HashSet<(u32, u64)>) -> ProcRow {
+        let p = &self.procs[s.idx];
+        if let Some(name) = &s.group {
+            // An application (or "Processes") has no PID, user or warning of its own: its totals are all
+            // there is, and the first process lends the icon.
+            let processes = name.is_empty();
+            return ProcRow {
+                icon: if processes {
+                    Default::default()
+                } else {
+                    self.icons.get(icon_key(p)).cloned().unwrap_or_default()
+                },
+                depth: 0,
+                expander: s.expander,
+                name: if processes {
+                    tr.invoke_group_processes()
+                } else {
+                    name.as_str().into()
+                },
+                pid: SharedString::new(),
+                user: SharedString::new(),
+                cpu: localized(tr, format!("{:.1}", self.cpu_shown(s.cpu))),
+                memory: size(tr, s.mem_kb as f64 * 1024.0),
+                // Only a strong warning inside the closed group, so the red flag is not lost behind it.
+                warning: warning_text(tr, s.hidden_warn),
+                strong: s.hidden_warn.is_some(),
+                risky: false,
+                group: true,
+            };
+        }
+        // A collapsed row also shows a strong warning of its hidden children, unless its own is strong.
+        let reason = if p.warn.is_some_and(Reason::is_strong) {
+            p.warn
+        } else {
+            s.hidden_warn.or(p.warn)
+        };
+        ProcRow {
+            icon: self.icons.get(icon_key(p)).cloned().unwrap_or_default(),
+            depth: s.depth as i32,
+            expander: s.expander,
+            name: p.name.as_str().into(),
+            pid: p.pid.to_string().into(),
+            user: p.user.as_str().into(),
+            cpu: localized(tr, format!("{:.1}", self.cpu_shown(s.cpu))),
+            memory: size(tr, s.mem_kb as f64 * 1024.0),
+            warning: warning_text(tr, reason),
+            strong: reason.is_some_and(Reason::is_strong),
+            risky: risky.contains(&(p.pid, p.start)),
+            group: false,
+        }
+    }
 
+    /// Takes the new row keys and returns the selected row, if the selection survives.
+    fn keep_selection(&mut self, shown: Vec<(u32, u64)>, parent: &[Option<usize>]) -> Option<usize> {
+        let walk = self.tree && !self.filtering();
         // The selection follows its process across re-sorts, and is dropped when the process is gone or filtered out.
         // Hidden inside a collapsed parent (not filtered out): the nearest parent that is shown takes it over.
-        let followed = self.selected.as_ref().and_then(|(pid, start, _)| {
-            tree::follow_selection(&shown, &self.procs, &parent, (*pid, *start), self.tree && !filtering)
-        });
+        let followed = self
+            .selected
+            .as_ref()
+            .and_then(|(pid, start, _)| tree::follow_selection(&shown, &self.procs, parent, (*pid, *start), walk));
         let mut pos = followed.as_ref().map(|f| f.row);
         if let Some(a) = followed.and_then(|f| f.moved_to) {
             let p = &self.procs[a];
@@ -582,6 +650,15 @@ impl State {
             self.selected = None;
             self.selected_group = None;
         }
+        pos
+    }
+
+    /// `page` is the tab shown: the table's and the graphs' strings are built only for their own tab.
+    fn view(&mut self, tr: &Tr, page: i32) -> View {
+        let (list, parent, matching) = self.list_rows();
+        let banner = self.banner(tr);
+        let rows = (page == 0).then(|| list.iter().map(|s| self.row(tr, s, &banner.risky)).collect());
+        let pos = self.keep_selection(list.iter().map(|s| s.key).collect(), &parent);
         let selected_label = self
             .selected
             .as_ref()
@@ -595,10 +672,10 @@ impl State {
             selected_label,
             selected_stopped: self.selected_stopped(),
             selected_kids: self.selected_kids(),
-            count,
-            alert_text,
-            alert_danger,
-            alert_items,
+            count: tr.invoke_count(matching as i32),
+            alert_text: banner.text,
+            alert_danger: banner.danger,
+            alert_items: banner.items,
             ready: self.hist.cpu.len() >= 2,
             graph_model: self.graphs.clone(),
             graphs: (page == 1).then(|| self.graph_cards(tr)),
@@ -763,60 +840,7 @@ fn refresh(ui: &Main) {
 
 fn on_sample(ui: &Main, sample: Sample) {
     APP.with_borrow_mut(|s| {
-        let m = &sample.sys;
-        let mem_pct = if m.mem_total_kb == 0 {
-            0.0
-        } else {
-            m.mem_used_kb as f64 / m.mem_total_kb as f64 * 100.0
-        };
-        push(&mut s.hist.cpu, m.cpu_pct as f64);
-        push(&mut s.hist.mem, mem_pct);
-        push(
-            &mut s.hist.swap,
-            if m.swap_total_kb == 0 {
-                0.0
-            } else {
-                m.swap_used_kb as f64 / m.swap_total_kb as f64 * 100.0
-            },
-        );
-        push(&mut s.hist.rx, m.net_rx);
-        push(&mut s.hist.tx, m.net_tx);
-        let h = &mut s.hist;
-        h.cores.resize_with(m.cores_pct.len(), VecDeque::new);
-        for (q, v) in h.cores.iter_mut().zip(&m.cores_pct) {
-            push(q, *v as f64);
-        }
-        let mut old = std::mem::take(&mut h.disks);
-        h.disks = m
-            .disks
-            .iter()
-            .map(|d| {
-                let mut e = old
-                    .iter()
-                    .position(|o| o.0 == d.name)
-                    .map(|i| old.swap_remove(i))
-                    .unwrap_or_else(|| (d.name.clone(), VecDeque::new(), VecDeque::new()));
-                push(&mut e.1, d.read);
-                push(&mut e.2, d.write);
-                e
-            })
-            .collect();
-        h.gpus.resize_with(m.gpus.len(), Default::default);
-        for (q, g) in h.gpus.iter_mut().zip(&m.gpus) {
-            let mem_pct = if g.mem_total == 0 {
-                0.0
-            } else {
-                g.mem_used as f64 / g.mem_total as f64 * 100.0
-            };
-            for (series, v) in q.iter_mut().zip([
-                g.busy as f64,
-                g.enc.unwrap_or(0.0) as f64,
-                g.dec.unwrap_or(0.0) as f64,
-                mem_pct,
-            ]) {
-                push(series, v);
-            }
-        }
+        s.hist.record(&sample.sys);
         s.cpu_busy = if sample.sys.cpu_pct >= sys::SATURATED_PCT {
             s.cpu_busy.saturating_add(1)
         } else {
@@ -991,6 +1015,7 @@ fn act_selected(ui: &Main, tx: &mpsc::Sender<Cmd>, action: Action) {
                 Err(KillError::Exited) => tr.invoke_status_exited(),
                 Err(KillError::Cancelled) => tr.invoke_status_cancelled(),
                 Err(KillError::Refused) => tr.invoke_status_refused(),
+                Err(KillError::Partial) if matches!(action, Action::Nice(_)) => tr.invoke_status_priority_partial(),
                 Err(KillError::Partial) => tr.invoke_status_partial(),
                 Err(KillError::Failed(e)) => tr.invoke_status_failed(e.into()),
             });
@@ -1289,6 +1314,8 @@ fn spawn_services(weak: slint::Weak<Main>, rx: mpsc::Receiver<Poll>, secs: u32) 
             let list = APP.with_borrow(|s| listing.services(&s.procs));
             svc::on_services(ui, list);
         }
+        // Answered, even with nothing: no more "Collecting…".
+        ui.set_services_ready(true);
     });
 }
 
@@ -1330,6 +1357,8 @@ fn main() {
         .renderer_name("software".into())
         .select()
         .expect("cannot start the Slint software renderer");
+    // Before the window exists. Wayland's app id and X11's WM_CLASS; only the panel's matching is lost on error.
+    let _ = slint::set_xdg_app_id(host::app_id());
 
     let settings = Rc::new(RefCell::new(Settings::load()));
     let ui = Main::new().unwrap();
@@ -1668,22 +1697,40 @@ fn set_alerts(weak: &slint::Weak<Main>, settings: &RefCell<Settings>, mut a: Ale
 /// Selects the language now. A locale with no translation (`de_DE`, or `en_US`) falls back to English explicitly:
 /// Slint keeps the previous language on an error, which would leave Portuguese on screen after choosing System.
 fn apply_language(settings: &Settings) {
-    if slint::select_bundled_translation(&language(settings)).is_err() {
+    // The first one with a translation. English is the source text, so nothing listed after it counts.
+    let found = languages(settings)
+        .iter()
+        .take_while(|l| !l.starts_with("en"))
+        .any(|l| slint::select_bundled_translation(l).is_ok());
+    if !found {
         let _ = slint::select_bundled_translation("en");
     }
 }
 
-/// `settings.language`, or the system locale (`LC_ALL`/`LC_MESSAGES`/`LANGUAGE`/`LANG`, minus `.UTF-8`).
-fn language(settings: &Settings) -> String {
+/// `settings.language`, or the system's, in order of preference.
+fn languages(settings: &Settings) -> Vec<String> {
     if !settings.language.is_empty() {
-        return settings.language.clone();
+        return vec![settings.language.clone()];
     }
-    ["LC_ALL", "LC_MESSAGES", "LANGUAGE", "LANG"]
-        .iter()
-        .filter_map(|v| std::env::var(v).ok())
-        .find(|v| !v.is_empty())
-        .map(|v| v.split(['.', ':']).next().unwrap_or("").to_string())
-        .unwrap_or_default()
+    system_languages(|v| std::env::var(v).ok())
+}
+
+/// gettext's order: the locale is `LC_ALL`, `LC_MESSAGES` or `LANG`, and the `LANGUAGE` list overrides it unless it is
+/// `C`. The encoding (`.UTF-8`) is cut.
+fn system_languages(var: impl Fn(&str) -> Option<String>) -> Vec<String> {
+    let set = |name: &str| var(name).filter(|v| !v.is_empty());
+    let locale = ["LC_ALL", "LC_MESSAGES", "LANG"].iter().find_map(|v| set(v));
+    // No locale at all is `C` too.
+    let c = locale
+        .as_deref()
+        .is_none_or(|l| l == "C" || l == "POSIX" || l.starts_with("C."));
+    let chosen = set("LANGUAGE").filter(|_| !c).or(locale).unwrap_or_default();
+    chosen
+        .split(':')
+        .filter_map(|l| l.split('.').next())
+        .filter(|l| !l.is_empty())
+        .map(String::from)
+        .collect()
 }
 
 #[cfg(test)]
@@ -1713,6 +1760,76 @@ mod tests {
             icon_key(&proc("mintreport-tray", python))
         );
         assert_eq!(icon_key(&proc("Web Content", "/usr/lib/ff")), "/usr/lib/ff");
+    }
+
+    #[test]
+    fn a_selection_whose_row_went_away_is_dropped() {
+        APP.with_borrow_mut(|s| {
+            s.procs = vec![Proc {
+                pid: 7,
+                start: 1,
+                name: "x".into(),
+                user: String::new(),
+                cpu_pct: 0.0,
+                mem_kb: 0,
+                warn: None,
+                state: 'S',
+                ppid: 1,
+                exe: None,
+                pgrp: 0,
+                sid: 0,
+                tty: false,
+            }];
+            s.selected = Some((7, 1, "x".into()));
+            assert_eq!(s.keep_selection(vec![(7, 1)], &[None]), Some(0));
+            assert!(s.selected.is_some());
+            // Filtered out or gone: nothing is left for Delete to act on.
+            assert_eq!(s.keep_selection(vec![], &[None]), None);
+            assert!(s.selected.is_none());
+            // A group row has no process, and is remembered by its key.
+            let group = tree::group_key("App");
+            s.selected_group = Some(group);
+            assert_eq!(s.keep_selection(vec![(7, 1), group], &[None]), Some(1));
+            assert!(s.selected.is_none());
+            assert_eq!(s.keep_selection(vec![(7, 1)], &[None]), None);
+            assert!(s.selected_group.is_none());
+        });
+    }
+
+    #[test]
+    fn disk_history_follows_the_name_when_a_disk_goes() {
+        let disk = |name: &str, read| sys::DiskStats {
+            name: name.into(),
+            read,
+            write: 0.0,
+        };
+        let sys = |disks| SysStats {
+            disks,
+            ..SysStats::default()
+        };
+        let mut h = Hist::default();
+        h.record(&sys(vec![disk("sda", 1.0), disk("sdb", 2.0)]));
+        h.record(&sys(vec![disk("sdb", 3.0)]));
+        assert_eq!(h.disks.len(), 1);
+        assert_eq!(h.disks[0].0, "sdb");
+        assert_eq!(h.disks[0].1, [2.0, 3.0]);
+    }
+
+    #[test]
+    fn language_wins_over_the_locale_except_in_c() {
+        let lang = |vars: &[(&str, &str)]| {
+            system_languages(|n| vars.iter().find(|v| v.0 == n).map(|v| v.1.to_string())).join(" ")
+        };
+        assert_eq!(
+            lang(&[("LC_MESSAGES", "en_US.UTF-8"), ("LANGUAGE", "pt_BR:en")]),
+            "pt_BR en"
+        );
+        // The whole list, so a language without a translation does not hide the next one.
+        assert_eq!(lang(&[("LANG", "de_DE.UTF-8"), ("LANGUAGE", "de::pt_BR")]), "de pt_BR");
+        assert_eq!(lang(&[("LC_ALL", "C.UTF-8"), ("LANGUAGE", "pt_BR")]), "C");
+        assert_eq!(lang(&[("LANG", "pt_BR.UTF-8"), ("LANGUAGE", "")]), "pt_BR");
+        assert_eq!(lang(&[]), "");
+        assert_eq!(lang(&[("LANGUAGE", "pt_BR")]), "");
     }
 
     #[test]

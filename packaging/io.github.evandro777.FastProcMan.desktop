@@ -7,3 +7,4 @@ Exec=fastprocman
 Categories=System;Monitor;
 Icon=io.github.evandro777.FastProcMan
 Terminal=false
+StartupWMClass=io.github.evandro777.FastProcMan

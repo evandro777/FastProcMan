@@ -174,6 +174,7 @@ pub fn refresh(ui: &Main) {
 
 pub fn on_services(ui: &Main, list: Vec<Service>) {
     ui.set_services_listed(!list.is_empty());
+    ui.set_services_ready(true);
     APP.with_borrow_mut(|s| s.svc.list = list);
     refresh(ui);
 }

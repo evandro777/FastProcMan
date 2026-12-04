@@ -136,6 +136,18 @@ msgid "Some were quit; the rest need the password"
 msgstr "Alguns foram encerrados; os demais exigem a senha"
 
 msgctxt "Tr"
+msgid "Only part of the program changed priority; the rest needs the password"
+msgstr "Só parte do programa mudou de prioridade; o restante exige a senha"
+
+msgctxt "ServicesPage"
+msgid "Collecting…"
+msgstr "Coletando…"
+
+msgctxt "ServicesPage"
+msgid "No services"
+msgstr "Nenhum serviço"
+
+msgctxt "Tr"
 msgid "That cannot be done to PID 1 or to FastProcMan itself"
 msgstr "Isso não pode ser feito com o PID 1 nem com o próprio FastProcMan"
 

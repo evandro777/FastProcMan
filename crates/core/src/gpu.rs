@@ -251,18 +251,7 @@ impl Intel {
         let (cur, users) = scan(dirs);
         self.users = users;
         // An integrated card allocates from the machine's memory, so that is what its use is "of".
-        let ram_kb = fs::read_to_string(proc.join("meminfo"))
-            .ok()
-            .and_then(|t| {
-                t.lines().find_map(|l| {
-                    l.strip_prefix("MemTotal:")?
-                        .split_whitespace()
-                        .next()?
-                        .parse::<u64>()
-                        .ok()
-                })
-            })
-            .unwrap_or(0);
+        let ram_kb = crate::sys::parse_meminfo(&fs::read_to_string(proc.join("meminfo")).unwrap_or_default()).0;
         let out = self
             .cards
             .iter()

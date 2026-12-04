@@ -70,3 +70,7 @@ appimage/build.sh             # needs appimagetool on PATH; writes FastProcMan-<
 - `theme`: `""` follows the system's light or dark mode; otherwise `"light"` or `"dark"`. The **Appearance** box in Preferences writes it.
 - `width`, `height`, `x`, `y`, `maximized`: the window size, position and maximized state, saved when the app exits (a maximized window keeps the last normal size and position). The position is ignored on Wayland.
 - `interval_secs`: refresh interval, `1` (default), `2` or `5`; the **Refresh** box at the bottom writes it. Anything else falls back to `1`. A file that already has a value keeps it.
+- `cpu_whole_machine`: `true` shows a process's CPU % over all cores instead of one core.
+- `tree`: `true` shows the process list as a tree; the **Tree** switch writes it.
+- `group_apps`: `true` (default) groups the tree by application.
+- `[alerts]`: the slowdown warning limits (`mem_watch_pct`, `mem_danger_pct`, `psi_mem`, `psi_io`, `psi_cpu`, `cpu_culprit_min`), see [`docs/FEATURES.md`](docs/FEATURES.md#preferences).

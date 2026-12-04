@@ -11,7 +11,7 @@ A key is a **pair** made together:
 | Half    | File                                 | Where it lives                     | What it does                                                       |
 |---------|--------------------------------------|------------------------------------|--------------------------------------------------------------------|
 | Public  | `flatpak/signing-key.b64`            | Committed to the repository        | Lets Flatpak on the user's machine *check* signatures. Not secret. |
-| Private | `private-key.asc` (outside the repo) | **Never** committed; GitHub secret | Creates signatures. Whoever has it can sign updates as you.        |
+| Private | `~/.local/share/fastprocman-flatpak-private-signing.asc` | **Never** committed; GitHub secret | Creates signatures. Whoever has it can sign updates as you.        |
 
 On a version tag, CI imports the private key from the secret `FLATPAK_GPG_PRIVATE_KEY`, signs the repository, and puts the
 public key into `fastprocman.flatpakrepo` so users' Flatpak knows which key to trust.
@@ -39,7 +39,7 @@ A *secret* is a value GitHub keeps for the repository: workflows can read it, bu
 1. Open the repository on GitHub → **Settings** → **Secrets and variables** → **Actions**.
 2. Click **New repository secret**.
 3. Name: `FLATPAK_GPG_PRIVATE_KEY`.
-4. Secret: open `private-key.asc` in a text editor and copy **everything**, from
+4. Secret: open the private key file (`~/.local/share/fastprocman-flatpak-private-signing.asc`) in a text editor and copy **everything**, from
    `-----BEGIN PGP PRIVATE KEY BLOCK-----` to `-----END PGP PRIVATE KEY BLOCK-----`.
 5. Click **Add secret**.
 
@@ -52,20 +52,18 @@ sudo apt install gh        # once; Debian/Ubuntu/Mint
 gh auth login              # once; follow the prompts (browser or token)
 
 # From a clone of the repository (or add --repo evandro777/FastProcMan):
-gh secret set FLATPAK_GPG_PRIVATE_KEY < private-key.asc
+gh secret set FLATPAK_GPG_PRIVATE_KEY < ~/.local/share/fastprocman-flatpak-private-signing.asc
 ```
 
-`gh secret set NAME` creates or replaces the secret `NAME`; `< private-key.asc` is the shell feeding the file's contents
+`gh secret set NAME` creates or replaces the secret `NAME`; `< file` is the shell feeding the file's contents
 in as the value. List the secrets (names only) with `gh secret list`.
 
 ### 3. Back it up, then delete the loose file
 
-GitHub never shows the secret again. Keep a copy of `private-key.asc` in a password manager or another private place, then delete the loose copies:
+GitHub never shows the secret again. Keep a copy of the private key file in a password manager or another private place, then delete the loose file (the script has already removed its temporary keyring):
 
 ```bash
-shred -u private-key.asc            # or rm; the file is only a copy of what is in the keyring
-rm -rf "$GNUPGHOME"                 # the temporary keyring also holds the private key
-unset GNUPGHOME
+shred -u ~/.local/share/fastprocman-flatpak-private-signing.asc    # or rm
 ```
 
 ### 4. The other one-time GitHub settings

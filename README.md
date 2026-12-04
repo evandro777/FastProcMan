@@ -50,7 +50,7 @@ Measured on Linux Mint (Cinnamon, X11), 16 threads, an NVIDIA GPU (which adds ab
 
 #### Install from file (no updates)
 
-A `.flatpak` file downloaded from Releases is a one-off install: to get automatic updates, go to [Install with automatic updates](<#Install with automatic updates>).
+A `.flatpak` file downloaded from Releases is a one-off install: to get automatic updates, go to [Install with automatic updates](#install-with-automatic-updates).
 
 Download `FastProcMan-<version>-x86_64.flatpak` from [Releases](https://github.com/evandro777/FastProcMan/releases), then execute:
 

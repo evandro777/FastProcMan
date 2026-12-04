@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>FastProcMan</title>
-<meta name="description" content="A light and fast Linux process manager, written in Rust: find heavy or suspicious processes and quit them in a click.">
+<meta name="description" content="A light and fast Linux process manager, written in Rust: find heavy or suspicious processes and quit them.">
 <meta property="og:title" content="FastProcMan">
-<meta property="og:description" content="A light and fast Linux process manager, written in Rust: find heavy or suspicious processes and quit them in a click.">
+<meta property="og:description" content="A light and fast Linux process manager, written in Rust: find heavy or suspicious processes and quit them.">
 <meta property="og:image" content="https://evandro777.github.io/FastProcMan/screenshots/main.png">
 <style>
   :root { --bg:#fff; --fg:#1d1d20; --muted:#5f6368; --card:#f4f5f7; --accent:#0b7d3c; --border:#dadce0; --warn:#fff4d6; --warn-fg:#5c4400; }
@@ -45,7 +45,7 @@
     <p class="tag">A light and fast process manager: find what is eating CPU or memory, and quit it.</p>
     <p><a href="https://github.com/evandro777/FastProcMan">GitHub</a> ·
        <a href="https://github.com/evandro777/FastProcMan/releases">Releases</a></p>
-    <p class="callout"><b>Early version.</b> Tested on Linux Mint Cinnamon. Use the AppImage: inside a Flatpak sandbox the app only sees its own processes.</p>
+    <p class="callout"><b>Early version.</b> Tested on Linux Mint Cinnamon. The Flatpak is not sandboxed (see below).</p>
   </header>
 
   <div class="shots">
@@ -60,13 +60,18 @@
   <p>Written in Rust with Slint, software rendering only, no async runtime. About 30 MB of RAM (about 50 MB with an NVIDIA card) and about 3% of one core at the default 1 s refresh.</p>
   <div class="grid">
     <div class="card"><b>Sort and filter</b><span>CPU, memory, name or PID, straight from <code>/proc</code>.</span></div>
-    <div class="card"><b>Quit or force quit</b><span>One click (force quit is for a program that does not respond), or <kbd>Delete</kbd> and <kbd>Shift</kbd>+<kbd>Delete</kbd>. Other users' processes ask for a password through polkit.</span></div>
+    <div class="card"><b>Quit or force quit</b><span>Always asks first (force quit is for a program that does not respond). Use the menu, <kbd>Delete</kbd> and <kbd>Shift</kbd>+<kbd>Delete</kbd>. Other users' processes ask for a password through polkit.</span></div>
     <div class="card"><b>Suspicious ones</b><span>Deleted programs and programs running from <code>/tmp</code> are flagged, with a filter.</span></div>
     <div class="card"><b>Slowdown warning</b><span>A banner names what is filling the memory, disk or CPU before the desktop freezes. The limits are yours to change in Preferences.</span></div>
     <div class="card"><b>Graphs</b><span>One minute of CPU, memory, network, GPU and disk activity.</span></div>
+    <div class="card"><b>Services</b><span>See the systemd services, and start, stop or restart them.</span></div>
+    <div class="card"><b>File systems</b><span>Every mounted disk and network share, with its used and free space.</span></div>
   </div>
 
   <h2>Install with Flatpak (updates itself)</h2>
+  <p class="callout"><b>Warning: this Flatpak is not sandboxed.</b> A process manager inside a sandbox only sees its own
+     processes, so the app has the permission <code>--talk-name=org.freedesktop.Flatpak</code> and uses it to start
+     itself on the host. It can do anything you can do. If you do not want that, use the AppImage.</p>
   <p>This remote keeps FastProcMan updated with <code>flatpak update</code> and your software centre:</p>
 <pre>flatpak remote-add --system --if-not-exists fastprocman https://evandro777.github.io/FastProcMan/fastprocman.flatpakrepo
 flatpak install --system fastprocman io.github.evandro777.FastProcMan</pre>
