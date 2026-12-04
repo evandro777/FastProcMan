@@ -15,6 +15,20 @@
     <launchable type="desktop-id">io.github.evandro777.FastProcMan.desktop</launchable>
     <content_rating type="oars-1.1"/>
     <releases>
+        <release version="1.1.0" date="2026-12-04">
+            <description>
+                <ul>
+                    <li>Intel GPU graphs now show video encode/decode and integrated memory.</li>
+                    <li>Load bars for each CPU core.</li>
+                    <li>Narrow windows hide less important columns, with clearer empty and loading states and a red Force quit button.</li>
+                    <li>Decimals and language selection follow the system's locale settings.</li>
+                    <li>Preferences and Properties work better with the keyboard, and Properties no longer blocks the window while loading.</li>
+                    <li>Changing priority now applies to every thread and reports a partial change.</li>
+                    <li>Better app grouping in tree view, and the panel matches the window to its launcher.</li>
+                    <li>Fewer false name warnings for scripts, and a look-alike Flatpak loader path can no longer hide a warning.</li>
+                </ul>
+            </description>
+        </release>
         <release version="1.0.2" date="2026-12-03">
             <description>
                 <ul>
