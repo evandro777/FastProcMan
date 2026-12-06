@@ -710,6 +710,7 @@ impl State {
                     .collect::<Vec<_>>()
                     .as_slice(),
             ),
+            top: tr.invoke_percent(pct_text(100.0)),
             ..Default::default()
         }];
 
@@ -741,6 +742,7 @@ impl State {
                 vec![path(&h.mem, 100.0)]
             }),
             fill: area(&h.mem, 100.0),
+            top: tr.invoke_percent(pct_text(100.0)),
             pie: pie(last(&h.mem)),
             extra_pie: if has_swap {
                 pie(last(&h.swap))
@@ -758,6 +760,7 @@ impl State {
             legend: list(vec![tr.invoke_graph_download(), tr.invoke_graph_upload()]),
             paths: list(vec![path(&h.rx, net_scale), path(&h.tx, net_scale)]),
             fill: area(&h.rx, net_scale),
+            top: rate(tr, net_scale),
             ..Default::default()
         });
 
@@ -792,6 +795,7 @@ impl State {
                 legend: list(shown.iter().map(|p| p.0.clone()).collect()),
                 paths: list(shown.iter().map(|p| path(p.2, 100.0)).collect()),
                 fill: area(&q[0], 100.0),
+                top: tr.invoke_percent(pct_text(100.0)),
                 ..Default::default()
             });
         }
@@ -805,6 +809,7 @@ impl State {
                 legend: list(vec![tr.invoke_graph_read(), tr.invoke_graph_write()]),
                 paths: list(vec![path(rd, scale), path(wr, scale)]),
                 fill: area(rd, scale),
+                top: rate(tr, scale),
                 ..Default::default()
             });
         }
